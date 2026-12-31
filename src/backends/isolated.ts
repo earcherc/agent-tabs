@@ -70,6 +70,13 @@ export class IsolatedBrowser {
       const chrome = systemChrome();
       if (chrome) env.AGENT_BROWSER_EXECUTABLE_PATH = chrome;
     }
+    // Chrome on macOS copies its app bundle at every launch and deletes the copy on exit. The copy hard links the
+    // installed executable, so another Chrome starting then can resolve to the deleted copy and die at launch.
+    // Flags in the caller's AGENT_BROWSER_ARGS come last, so theirs win. Setting it replaces "args" in agent-browser's
+    // own config file, so on macOS put extra flags in AGENT_BROWSER_ARGS.
+    if (process.platform === "darwin") {
+      env.AGENT_BROWSER_ARGS = ["--disable-features=Translate,MacAppCodeSignClone", env.AGENT_BROWSER_ARGS].filter(Boolean).join("\n");
+    }
     return new Promise((resolve, reject) => {
       execFile(
         cmd,
