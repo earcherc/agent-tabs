@@ -1495,6 +1495,13 @@ await step("blocked sites: a pass opens one page for a while, and there is no qu
   clearInterval(staying);
   await user.send("Runtime.evaluate", { expression: `removeEventListener("beforeunload", window.stay)` }, sessionId);
   await user.send("Target.detachFromTarget", { sessionId });
+  // Without a draft in the way, the next pass ends like any other.
+  const again = (ms) => inExtension(`chrome.storage.local.get("blocked").then(({ blocked }) => chrome.storage.local.set({ blocked: { ...blocked, passes: [{ rule: "localhost", url: ${JSON.stringify(want)}, reason: "test", from: Date.now() - 20000, until: Date.now() + ${ms} }] } }))`);
+  await again(60_000);
+  await sleep(300);
+  assert.equal((await tabOf(tab)).url, want);
+  await again(0);
+  await isBlockPage(tab);
 
   // A page that sends the user on: the pass goes along, without a fuss.
   const passFor = (path) => inExtension(`chrome.storage.local.get("blocked").then(({ blocked }) => chrome.storage.local.set({ blocked: { ...blocked, passes: [{ rule: "localhost", url: ${JSON.stringify(otherOrigin)} + "${path}", reason: "test", from: Date.now(), until: Date.now() + 60000 }] } }))`);

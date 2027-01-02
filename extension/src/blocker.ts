@@ -169,7 +169,8 @@ const trail = new Map<number, string[]>();
 // Tabs of the user that refused to close their blocked page (an unsaved draft). They are only
 // kept out of sight: asking again would bring them to the front.
 const REFUSED = "blockedRefused";
-async function refused(tabId: number, now?: boolean): Promise<boolean> {
+const refusals = createQueue();
+const refused = (tabId: number, now?: boolean): Promise<boolean> => refusals(async () => {
   const tabs = new Set(((await chrome.storage.session.get(REFUSED))[REFUSED] as number[] | undefined) ?? []);
   const before = tabs.has(tabId);
   if (now === undefined || now === before) return before;
@@ -177,7 +178,7 @@ async function refused(tabId: number, now?: boolean): Promise<boolean> {
   else tabs.delete(tabId);
   await chrome.storage.session.set({ [REFUSED]: [...tabs] });
   return now;
-}
+});
 
 /**
  * Check one tab. `url` is where a starting navigation goes; without it, where the tab is.
@@ -187,7 +188,9 @@ async function enforce(tabId: number, url?: string): Promise<void> {
   let tab = await getTab(tabId);
   if (!tab) return;
   const blocked = url !== undefined ? ((await userBlockedFrom(url)) ? url : undefined) : await blockedUrlOf(tab);
-  if (!blocked || tab.pendingUrl?.startsWith(PAGE)) return;
+  // Allowed again, or gone elsewhere: next time it may be asked to close again.
+  if (!blocked) return void (await refused(tabId, false));
+  if (tab.pendingUrl?.startsWith(PAGE)) return;
   if (!(await sessionForTab(tabId))) await host.adopt(tab);
   if (await sessionForTab(tabId)) {
     host.stopShowing(tabId);
@@ -219,9 +222,17 @@ async function followed(tabId: number, to: string): Promise<boolean> {
   return !(await userBlockedFrom(to));
 }
 
+function check(tabId: number, url?: string): void {
+  enforce(tabId, url).catch((err) => {
+    // Still being dragged: Chrome allows no change until the user lets go.
+    if (/cannot be edited right now/i.test(String(err?.message ?? err))) setTimeout(() => check(tabId), 500);
+    else console.warn("block", err);
+  });
+}
+
 export async function enforceEverywhere(): Promise<void> {
   if (!(await blockState()).sites.length) return;
-  await Promise.all((await chrome.tabs.query({})).map((t) => enforce(t.id!).catch(() => {})));
+  for (const t of await chrome.tabs.query({})) check(t.id!);
 }
 
 /** A backstop for whatever no event reported: a page that refused to close, a long tab drag. */
@@ -280,12 +291,6 @@ async function onPageMessage(message: any): Promise<{ error: string } | { view: 
 
 export function startBlocker(h: Host): void {
   host = h;
-  const check = (tabId: number, url?: string): void =>
-    void enforce(tabId, url).catch((err) => {
-      // Still being dragged: Chrome allows no change until the user lets go.
-      if (/cannot be edited right now/i.test(String(err?.message ?? err))) setTimeout(() => check(tabId), 500);
-      else console.warn("block", err);
-    });
 
   chrome.webNavigation.onBeforeNavigate.addListener((d) => {
     // A prerendered page is not shown yet; tabs.onUpdated reports it when it is.
