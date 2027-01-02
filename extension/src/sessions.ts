@@ -201,7 +201,7 @@ export async function placeForNewTab(s: Session, windowId?: number): Promise<{ w
 }
 
 /** Chrome refuses tab edits while the user drags a tab; that lasts a moment. */
-async function retryWhileDragging<T>(fn: () => Promise<T>): Promise<T> {
+export async function retryWhileDragging<T>(fn: () => Promise<T>): Promise<T> {
   for (let i = 0; ; i++) {
     try {
       return await fn();

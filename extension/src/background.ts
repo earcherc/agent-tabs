@@ -19,6 +19,7 @@ import {
   relayTabs,
   showOverlay,
   showYourTurn,
+  stopShowing,
   syncOverlay,
 } from "./commands";
 import {
@@ -37,6 +38,7 @@ import {
   updateSettings,
   type Session,
 } from "./sessions";
+import { enforceEverywhere, startBlocker, recheckBlocks } from "./blocker";
 import { tabBefore, tabToRestore } from "./focus";
 import { isUsableTabUrl } from "./urls";
 
@@ -160,6 +162,8 @@ async function handleRpc(req: RequestMessage): Promise<ResponseMessage> {
   if (req.method !== "status") void scheduleIdleDetach();
   try {
     const result = await dispatch(req.session, req.method, req.params ?? {});
+    // Tabs left open are the user's again, blocked sites included.
+    if (req.method === "session.release") await enforceEverywhere();
     return { type: "response", id: req.id, result };
   } catch (err) {
     // If the user interrupted mid-command, report that rather than a CDP detach error. Not to
@@ -350,6 +354,12 @@ function noteChild(tabId: number, source: number, authoritative: boolean): void 
   setTimeout(() => openedBy.delete(tabId), 5_000);
 }
 
+/** A page just opened this tab, so it came to the front by itself. */
+function isFreshPopup(tabId: number): boolean {
+  const child = openedBy.get(tabId);
+  return !!child && Date.now() - child.at < 1_000;
+}
+
 /**
  * A page the agent works in from the background opened a popup or a target=_blank tab, and
  * Chrome brought it to the front. Agents work in the background: put the user's tab back.
@@ -379,6 +389,20 @@ async function keepUserInFront(tabId: number, windowId: number, before: number |
   setTimeout(() => decided.delete(tabId), 10_000);
   if (restore !== undefined) await chrome.tabs.update(restore, { active: true }).catch(() => {});
 }
+
+startBlocker({
+  async adopt(tab) {
+    // Only what webNavigation says: openerTabId can be an agent's tab that was merely in front
+    // when the user opened a new one. It may come a moment after the navigation starts.
+    const fresh = !tab.url || tab.url === "about:blank";
+    const agentsBusy = (await allSessions()).some((s) => s.tabIds.length > 0);
+    for (let i = 0; i < 6 && fresh && agentsBusy && !openedBy.get(tab.id!)?.authoritative; i++) await new Promise((r) => setTimeout(r, 50));
+    const child = openedBy.get(tab.id!);
+    if (child?.authoritative) await adoptChildTab(tab.id!, child.source);
+  },
+  stopShowing,
+  before: (tab) => ({ tabId: tabBefore(tab.id!, activeTab.get(tab.windowId), previousTab.get(tab.windowId)), jumped: isFreshPopup(tab.id!) }),
+});
 
 chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
   const before = activeTab.get(windowId);
@@ -454,5 +478,6 @@ chrome.alarms.onAlarm.addListener((a) => {
   void ensureOffscreen().then(refreshTransport);
   // Backstop for the timer above, in case the service worker slept in between.
   void detachIdleTabs();
+  void recheckBlocks();
 });
 void ensureOffscreen().then(refreshTransport);

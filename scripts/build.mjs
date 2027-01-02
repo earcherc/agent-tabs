@@ -37,7 +37,7 @@ const cliOptions = {
 };
 
 const extOptions = {
-  entryPoints: ["background", "offscreen", "overlay", "popup"].map((n) => join(root, "extension", "src", `${n}.ts`)),
+  entryPoints: ["background", "offscreen", "overlay", "popup", "blocked"].map((n) => join(root, "extension", "src", `${n}.ts`)),
   outdir: extOut,
   bundle: true,
   format: "iife",

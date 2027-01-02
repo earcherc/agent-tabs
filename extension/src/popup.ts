@@ -1,3 +1,4 @@
+import type { BlockView } from "./blocker";
 import type { Recording } from "./recording";
 import { COLOR_HEX } from "./identity";
 import type { Session, Settings } from "./sessions";
@@ -90,6 +91,48 @@ $<HTMLInputElement>("#profile").addEventListener("keydown", e => {
 });
 $<HTMLInputElement>("#profile").addEventListener("change", (e) => action({ action: "settings", patch: { profile: (e.target as HTMLInputElement).value.trim() } }));
 
+// Sites blocked for the user. Typing in the box must survive the two-second refresh, so only the
+// list around it is redrawn.
+async function blocked(message: Record<string, unknown> = {}) {
+  const result: { error: string } | { view: BlockView } = await chrome.runtime.sendMessage({ kind: "blocked", ...message });
+  const error = $("#blocked-error");
+  if (message.action) error.hidden = !("error" in result);
+  if ("error" in result) {
+    error.textContent = result.error;
+    return false;
+  }
+  const { sites, pass, minutesLeft } = result.view;
+  $("#blocked-intro").hidden = sites.length > 0;
+  $("#blocked-left").hidden = !sites.length;
+  $("#blocked-left").textContent = `${minutesLeft} min left today`;
+  const button = (label: string, name: string, act: Record<string, unknown>) => {
+    const b = el("button", { class: "ghost small", "aria-label": name }, label);
+    b.addEventListener("click", () => void blocked(act));
+    return b;
+  };
+  const clock = (t: number, day?: "short") => new Date(t).toLocaleTimeString([], { weekday: day, hour: "numeric", minute: "2-digit" });
+  const rows = sites.map((s) =>
+    el(
+      "li",
+      { class: "row-head" },
+      el("span", { class: "site" }, s.rule, ...(s.removeAt ? [el("small", { class: "muted" }, ` until ${clock(s.removeAt, "short")}`)] : [])),
+      s.removeAt
+        ? button("Keep", `Keep ${s.rule} blocked`, { action: "keep", rule: s.rule })
+        : button(s.canUndo ? "Undo" : "Remove in 24 h", `Unblock ${s.rule}${s.canUndo ? "" : " in 24 hours"}`, { action: "remove", rule: s.rule }),
+    ),
+  );
+  if (pass) {
+    rows.unshift(el("li", { class: "row-head pass" }, el("span", { class: "site" }, el("strong", {}, `Open until ${clock(pass.until)}`), el("small", { class: "muted" }, ` ${pass.reason}`)), button("End now", "End now", { action: "end" })));
+  }
+  $("#blocked-sites").replaceChildren(...rows);
+  return true;
+}
+$("#blocked-add").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const input = $<HTMLInputElement>("#blocked-new");
+  if (await blocked({ action: "add", sites: input.value })) input.value = "";
+});
+
 const record = $("#record");
 const skill = $<HTMLTextAreaElement>("#skill");
 const intro = $("#record-status").textContent;
@@ -132,4 +175,9 @@ chrome.storage.onChanged.addListener((changes, area) => {
 });
 void showRecording();
 render();
-setInterval(render, 2000);
+void blocked();
+setInterval(() => {
+  void render();
+  // Not under a button the user is on: redrawing it would drop their focus.
+  if (!$("#blocked-sites").contains(document.activeElement)) void blocked();
+}, 2000);

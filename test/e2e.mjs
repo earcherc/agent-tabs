@@ -36,6 +36,8 @@ function findChrome() {
 }
 
 async function step(name, fn) {
+  // ONLY=blocked: just the steps whose name matches. Most steps build on earlier ones.
+  if (process.env.ONLY && !name.includes(process.env.ONLY)) return;
   const t = Date.now();
   try {
     await fn();
@@ -1316,6 +1318,227 @@ await step("a user can record and download a skill without recording typed value
     await user.send("Target.closeTarget", { targetId: popup });
     await user.send("Target.closeTarget", { targetId: page });
   }
+});
+
+// ---- sites the user blocked for themselves -----------------------------------------------
+// "localhost" is the blocked site here, 127.0.0.1 is everything else.
+const BLOCK_PAGE = `chrome-extension://${EXTENSION_ID}/blocked.html`;
+const tabOf = (id) => inExtension(`chrome.tabs.get(${id}).then(t => ({ url: t.pendingUrl || t.url, active: t.active, windowId: t.windowId, splitViewId: t.splitViewId }))`);
+const openTab = (url, opts = "") => inExtension(`chrome.tabs.create({ url: ${JSON.stringify(url)}${opts} }).then(t => t.id)`);
+async function eventually(check, what) {
+  let last;
+  for (let i = 0; i < 80; i++) {
+    if ((last = await check().catch((e) => e)) === true) return;
+    await sleep(50);
+  }
+  throw new Error(`${what} (last: ${last?.message ?? JSON.stringify(last)})`);
+}
+const isBlockPage = (id) => eventually(async () => (await tabOf(id)).url.startsWith(BLOCK_PAGE) || (await tabOf(id)).url, `tab ${id} shows the block page`);
+/** Run `expr` in the page of a tab that the DevTools connection can find by its address. */
+async function inPage(url, expr) {
+  const { targetInfos } = await user.send("Target.getTargets");
+  const t = targetInfos.find((x) => x.type === "page" && x.url.startsWith(url));
+  assert.ok(t, `no page at ${url}`);
+  return user.evalIn(t.targetId, expr);
+}
+const type = (sel, text) => `(() => { const e = document.querySelector(${JSON.stringify(sel)}); e.value = ${JSON.stringify(text)}; e.form.requestSubmit(); })()`;
+
+await step("blocked sites: the agent can use one, the user cannot see it", async () => {
+  const popup = `chrome-extension://${EXTENSION_ID}/popup.html`;
+  const popupTab = await openTab(popup, ", active: false");
+  const mine = await openTab(`${site}/page2.html?mine`);
+  await eventually(() => inPage(popup, `!!document.querySelector("#blocked-new")`), "popup is ready");
+  await inPage(popup, type("#blocked-new", "nonsense"));
+  await eventually(() => inPage(popup, `!document.querySelector("#blocked-error").hidden`), "a typo is refused");
+  const already = await openTab(`${otherOrigin}/page2.html?already`, ", active: false");
+  await inPage(popup, type("#blocked-new", "http://localhost/, 127.0.0.1/secret"));
+  await isBlockPage(already);
+
+  const agent = await startAgent({ AGENT_TABS_SESSION_ID: "e2e-block", AGENT_TABS_SESSION_TITLE: "Research" });
+  try {
+    const { tab: work, url } = await agent.call("browser_open", { url: `${otherOrigin}/form.html` });
+    assert.equal(url, `${otherOrigin}/form.html`, "the site opens for the agent");
+    const page = await agent.call("browser_snapshot", { tab: work });
+    await agent.call("browser_type", { tab: work, ref: refOf(page, /textbox "Name"/), text: "Ada" });
+    await agent.call("browser_click", { tab: work, ref: refOf(page, /button "Send"/) });
+    assert.match(JSON.stringify(await agent.call("browser_read", { tab: work })), /Hello Ada/, "and works like any other");
+    await agent.call("browser_screenshot", { tab: work });
+
+    // Every stretch of time the page was visible, as the page itself saw it.
+    await inPage(`${otherOrigin}/form.html`, `void (window.seen = [], document.addEventListener("visibilitychange", () => seen.push([document.visibilityState, performance.now()])))`);
+    const hidden = async (how) => {
+      await eventually(async () => {
+        const t = await tabOf(work);
+        const front = await inExtension(`chrome.tabs.query({ active: true, windowId: ${t.windowId} }).then(([t]) => t.splitViewId)`);
+        return (!t.active && (t.splitViewId === -1 || t.splitViewId !== front)) || t;
+      }, `the agent's page is out of sight after ${how}`);
+      assert.equal((await tabOf(work)).url, `${otherOrigin}/form.html`, `and the agent keeps it after ${how}`);
+    };
+
+    const own = await openTab(`${otherOrigin}/page2.html?own`);
+    await isBlockPage(own);
+    await inExtension(`chrome.tabs.update(${work}, { active: true }).then(() => true)`);
+    await hidden("the user picks its tab");
+    const [front] = await inExtension(`chrome.tabs.query({ active: true, windowId: ${(await tabOf(mine)).windowId} })`);
+    assert.ok(front.url.startsWith(`${BLOCK_PAGE}?agent&`), `the user is told why, not shown ${front.url}`);
+
+    await inExtension(`chrome.tabs.update(${mine}, { active: true }).then(() => true)`);
+    if (await inExtension("!!chrome.tabs.createSplit")) {
+      // Chrome only splits tabs of one group.
+      await inExtension(`chrome.tabs.group({ groupId: ${await groupOf(work)}, tabIds: [${mine}] }).then(() => chrome.tabs.createSplit([${mine}, ${work}])).then(() => true)`);
+      await hidden("a Split View");
+      await inExtension(`chrome.tabs.ungroup(${mine}).then(() => true)`);
+    }
+    await inExtension(`chrome.windows.create({ tabId: ${work} }).then(() => true)`);
+    await hidden("dragging it into its own window");
+    await inExtension(`chrome.windows.update(${(await tabOf(mine)).windowId}, { focused: true }).then(() => true)`);
+    const seen = await inPage(`${otherOrigin}/form.html`, "seen");
+    const spans = seen.flatMap(([state, t], i) => (state === "visible" ? [Math.round((seen[i + 1]?.[1] ?? t) - t)] : []));
+    console.log(`  the page was visible for ${spans.join(", ")} ms`);
+    assert.ok(spans.every((ms) => ms < 1_000), `each glimpse is short: ${spans}`);
+
+    await assert.rejects(agent.call("browser_open", { url: `${otherOrigin}/page2.html`, focus: true }), /blocked_for_user/);
+    await assert.rejects(agent.call("browser_hand_over", { tab: work, message: "Log in" }), /blocked_for_user/);
+
+    // Nor from the phone.
+    const signIn = await fetch(`http://127.0.0.1:${PORT}/control?token=${readFileSync(join(tmp, "home", "token"), "utf8").trim()}`, { redirect: "manual" });
+    const headers = { cookie: signIn.headers.get("set-cookie").split(";")[0], "x-agent-tabs": "1", "content-type": "application/json" };
+    const watch = (path, tabId) => fetch(`http://127.0.0.1:${PORT}/control/${path}`, { method: "POST", headers, body: JSON.stringify({ session: "e2e-block", tabId, kind: "take" }) }).then((r) => r.text());
+    for (const path of ["peek", "frame", "input"]) assert.match(await watch(path, work), /blocked localhost for themselves/, path);
+
+    const linked = await agent.call("browser_open", { url: `${site}/form.html?links` });
+    assert.match(await watch("peek", linked.tab), /image\/jpeg/, "other sites can still be watched");
+    await inPage(`${site}/form.html?links`, `void (document.querySelector("a[target]").href = ${JSON.stringify(`${otherOrigin}/page2.html?popup`)})`);
+    await inExtension(`chrome.tabs.update(${mine}, { active: true }).then(() => true)`);
+    await agent.call("browser_click", { tab: linked.tab, ref: refOf(await agent.call("browser_snapshot", { tab: linked.tab }), /link "Open page two in a new tab"/) });
+    let opened;
+    await eventually(async () => !!(opened = (await agent.call("browser_tabs")).find((t) => t.url.endsWith("?popup"))), "a blocked page the agent's page opens stays the agent's");
+    await eventually(async () => (await tabOf(mine)).active, "with the user's tab in front");
+
+    // A popup window has no room for a block page: it gets out of the way instead.
+    await inPage(`${site}/form.html?links`, `void (document.querySelector("a[target]").onclick = () => (open(${JSON.stringify(`${otherOrigin}/page2.html?window`)}, "x", "popup,width=400,height=400"), false))`);
+    await agent.call("browser_click", { tab: linked.tab, ref: refOf(await agent.call("browser_snapshot", { tab: linked.tab }), /link "Open page two in a new tab"/) });
+    await eventually(async () => !!(opened = (await agent.call("browser_tabs")).find((t) => t.url.endsWith("?window"))), "the agent keeps its popup window");
+    await eventually(async () => (await inExtension(`chrome.windows.get(${opened.windowId}).then((w) => w.state)`)) === "minimized", "minimized");
+    await sleep(300);
+    assert.ok((await tabOf(opened.tab)).url.endsWith("?window"), "and its page");
+
+    // A live view ends when the agent moves on to a blocked site.
+    const live = await agent.call("browser_open", { url: `${site}/page2.html?live` });
+    const phone = new WebSocket(`ws://127.0.0.1:${PORT}/control/stream`, { headers: { ...headers, origin: `http://127.0.0.1:${PORT}` } });
+    let frames = 0;
+    let refused = "";
+    phone.on("message", (data, binary) => (binary ? (frames++, phone.send(JSON.stringify({ type: "ack" }))) : /error/.test(data) && (refused = String(data))));
+    phone.on("error", (err) => (refused = `socket: ${err.message}`));
+    phone.on("open", () => phone.send(JSON.stringify({ type: "view", session: "e2e-block", tabId: live.tab, maxWidth: 800 })));
+    await eventually(async () => frames > 0 || refused, "the live view runs");
+    assert.equal(refused, "");
+    await agent.call("browser_navigate", { tab: live.tab, url: `${otherOrigin}/page2.html?live` });
+    await sleep(100); // what was already on its way
+    frames = 0;
+    await eventually(async () => /blocked localhost/.test(refused), "the live view says why it ended");
+    assert.equal(frames, 0, "no frame of the blocked page");
+    phone.close();
+
+    // The user's own new tab, opened while an agent's tab was in front, stays the user's.
+    const theirs = await openTab("chrome://newtab/", `, openerTabId: ${linked.tab}, windowId: ${(await tabOf(linked.tab)).windowId}`);
+    await sleep(200);
+    await inExtension(`chrome.tabs.update(${theirs}, { url: ${JSON.stringify(`${otherOrigin}/page2.html?theirs`)} }).then(() => true)`);
+    await isBlockPage(theirs);
+
+    await agent.call("browser_done", { keepTabs: [work] });
+    await isBlockPage(work);
+    await inExtension(`chrome.tabs.query({}).then((all) => chrome.tabs.remove([${popupTab}, ...all.filter((t) => t.url.startsWith("${BLOCK_PAGE}")).map((t) => t.id)])).then(() => true)`);
+  } finally {
+    await agent.close().catch(() => {});
+  }
+});
+
+await step("blocked sites: a pass opens one page for a while, and there is no quick way out", async () => {
+  await inExtension(`chrome.storage.local.set({ blocked: { sites: [{ rule: "localhost", addedAt: 0 }, { rule: "127.0.0.1/secret", addedAt: 0 }], passes: [] } })`);
+  const edit = (change) => inExtension(`chrome.storage.local.get("blocked").then(({ blocked }) => { const [pass] = blocked.passes; ${change}; return chrome.storage.local.set({ blocked }); })`);
+  const want = `${otherOrigin}/page2.html?want`;
+  const tab = await openTab(want);
+  await isBlockPage(tab);
+  const text = () => inPage(BLOCK_PAGE, "document.body.innerText");
+  await eventually(async () => (await text()).includes("localhost is blocked"), "the block page says what is blocked");
+  await inPage(BLOCK_PAGE, `document.querySelector("#myself").click()`);
+  assert.match(await text(), /Say what you need first/);
+  await inPage(BLOCK_PAGE, `document.querySelector("#need").value = "Reply to Sam's message"; document.querySelector("#myself").click(); document.querySelector("#open").click()`);
+  await eventually(async () => /Opening in (20|19)/.test(await text()), "the wait starts");
+  assert.ok((await tabOf(tab)).url.startsWith(BLOCK_PAGE), "and nothing opens during it");
+  // Skip the rest of the wait.
+  await edit("pass.from = Date.now()");
+  await eventually(async () => (await tabOf(tab)).url === want, "then the page opens");
+  const other = await openTab(`${otherOrigin}/form.html`);
+  await isBlockPage(other);
+  // Time runs out by itself, also on a page with a draft the user does not want to leave.
+  await inExtension(`chrome.tabs.update(${tab}, { active: true }).then(() => true)`);
+  const { targetInfos } = await user.send("Target.getTargets");
+  const { sessionId } = await user.send("Target.attachToTarget", { targetId: targetInfos.find((t) => t.url === want).targetId, flatten: true });
+  await user.send("Page.enable", {}, sessionId);
+  await user.send("Runtime.evaluate", { expression: `addEventListener("beforeunload", (window.stay = (e) => e.preventDefault()))`, userGesture: true }, sessionId);
+  await user.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 50, y: 50, button: "left", clickCount: 1 }, sessionId);
+  await user.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 50, y: 50, button: "left", clickCount: 1 }, sessionId);
+  const staying = setInterval(() => user.send("Page.handleJavaScriptDialog", { accept: false }, sessionId).then(() => (stayed = true), () => {}), 50);
+  let stayed = false;
+  await edit("pass.until = Date.now() + 1500");
+  await eventually(async () => stayed, "the page asks to stay");
+  await eventually(async () => !(await tabOf(tab)).active, "the draft is out of sight");
+  assert.equal((await tabOf(tab)).url, want, "but not lost");
+  // Later checks leave it alone: no more questions, and it does not come back to the front.
+  await sleep(500);
+  stayed = false;
+  await inExtension(`void (self.fronts = [], chrome.tabs.onActivated.addListener((a) => self.fronts.push(a.tabId)), chrome.alarms.create("keepalive", { when: Date.now(), periodInMinutes: 0.5 }))`);
+  await sleep(1_500);
+  assert.ok(!stayed && !(await inExtension("self.fronts")).includes(tab), "the draft stays put");
+  clearInterval(staying);
+  await user.send("Runtime.evaluate", { expression: `removeEventListener("beforeunload", window.stay)` }, sessionId);
+  await user.send("Target.detachFromTarget", { sessionId });
+  // Without a draft in the way, the next pass ends like any other.
+  const again = (ms) => inExtension(`chrome.storage.local.get("blocked").then(({ blocked }) => chrome.storage.local.set({ blocked: { ...blocked, passes: [{ rule: "localhost", url: ${JSON.stringify(want)}, reason: "test", from: Date.now() - 20000, until: Date.now() + ${ms} }] } }))`);
+  await again(60_000);
+  await sleep(300);
+  assert.equal((await tabOf(tab)).url, want);
+  await again(0);
+  await isBlockPage(tab);
+
+  // A page that sends the user on: the pass goes along, without a fuss.
+  const passFor = (path) => inExtension(`chrome.storage.local.get("blocked").then(({ blocked }) => chrome.storage.local.set({ blocked: { ...blocked, passes: [{ rule: "localhost", url: ${JSON.stringify(otherOrigin)} + "${path}", reason: "test", from: Date.now(), until: Date.now() + 60000 }] } }))`);
+  await inExtension(`void (self.writes = 0, chrome.storage.onChanged.addListener((c, area) => area === "local" && self.writes++))`);
+  const hops = [];
+  // Not even for a moment to the block page and back.
+  await inExtension(`void (self.bounced = [], chrome.tabs.onUpdated.addListener((id, c) => c.url?.startsWith("${BLOCK_PAGE}") && self.bounced.push(id)))`);
+  for (const [from, to] of [["/go.html", "/slow.html"], ["/moved", "/page2.html?moved"]]) {
+    await passFor(from);
+    const hop = await openTab(otherOrigin + from);
+    hops.push(hop);
+    await eventually(async () => inPage(otherOrigin + to, "document.readyState === 'complete'"), `${from} gets to ${to}`);
+    await sleep(300);
+    assert.equal((await tabOf(hop)).url, otherOrigin + to);
+    assert.ok(!(await inExtension("self.bounced")).includes(hop), `${from} goes straight on`);
+  }
+  assert.ok((await inExtension("self.writes")) <= 6, `few writes: ${await inExtension("self.writes")}`);
+  await passFor("/none");
+
+  const spa = await openTab(`${site}/page2.html?spa`);
+  await eventually(() => inPage(`${site}/page2.html?spa`, `history.pushState({}, "", "/secret/feed"); true`), "the page moves without loading");
+  await isBlockPage(spa);
+  const extensions = await openTab("chrome://extensions/");
+  await isBlockPage(extensions);
+
+  const popup = `chrome-extension://${EXTENSION_ID}/popup.html`;
+  const popupTab = await openTab(popup, ", active: false");
+  const press = (label) => inPage(popup, `[...document.querySelectorAll("#blocked-sites button")].find(b => b.textContent === ${JSON.stringify(label)}).click()`);
+  await eventually(async () => (await inPage(popup, "document.body.innerText")).includes("Remove in 24 h"), "an older site has no quick way off");
+  await press("Remove in 24 h");
+  await eventually(async () => (await inPage(popup, "document.body.innerText")).includes("until "), "it says until when");
+  const still = await openTab(`${otherOrigin}/page2.html?still`);
+  await isBlockPage(still);
+  // A web page cannot talk to the block: it has no way to reach the extension at all.
+  assert.equal(await inPage(`${site}`, "typeof chrome?.runtime?.sendMessage"), "undefined");
+
+  await inExtension(`chrome.storage.local.remove("blocked").then(() => chrome.tabs.remove([${[...hops, tab, other, spa, extensions, popupTab, still]}])).then(() => true)`);
 });
 
 // ---- teardown --------------------------------------------------------------------------
