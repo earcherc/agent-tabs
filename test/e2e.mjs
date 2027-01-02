@@ -1454,24 +1454,47 @@ await step("blocked sites: the agent can use one, the user cannot see it", async
   }
 });
 
-await step("blocked sites: a pass opens one page for a while, and there is no quick way out", async () => {
+await step("blocked sites: a pass opens the site for a while, and there is no quick way out", async () => {
   await inExtension(`chrome.storage.local.set({ blocked: { sites: [{ rule: "localhost", addedAt: 0 }, { rule: "127.0.0.1/secret", addedAt: 0 }], passes: [] } })`);
   const edit = (change) => inExtension(`chrome.storage.local.get("blocked").then(({ blocked }) => { const [pass] = blocked.passes; ${change}; return chrome.storage.local.set({ blocked }); })`);
   const want = `${otherOrigin}/page2.html?want`;
   const tab = await openTab(want);
   await isBlockPage(tab);
-  const text = () => inPage(BLOCK_PAGE, "document.body.innerText");
+  const pageOf = (name) => `${BLOCK_PAGE}?url=${encodeURIComponent(`${otherOrigin}/page2.html?${name}`)}`;
+  const text = () => inPage(pageOf("want"), "document.body.innerText");
   await eventually(async () => (await text()).includes("localhost is blocked"), "the block page says what is blocked");
-  await inPage(BLOCK_PAGE, `document.querySelector("#myself").click()`);
-  assert.match(await text(), /Say what you need first/);
-  await inPage(BLOCK_PAGE, `document.querySelector("#need").value = "Reply to Sam's message"; document.querySelector("#myself").click(); document.querySelector("#open").click()`);
+  await inPage(pageOf("want"), `document.querySelector("#copy").click()`);
+  assert.match(await text(), /Say what you need first/, "an agent has to know");
+  // Two more blocked pages of that site, one with a request for an agent half written.
+  const [typing, waiting] = [await openTab(`${otherOrigin}/page2.html?typing`, ", active: false"), await openTab(`${otherOrigin}/page2.html?waiting`, ", active: false")];
+  for (const t of [typing, waiting]) await isBlockPage(t);
+  await eventually(() => inPage(pageOf("typing"), `document.querySelector("#need").value = "Find Sam's message"; true`), "the page loads");
+  await inPage(pageOf("want"), `document.querySelector("#myself").click(); document.querySelector("#open").click()`);
   await eventually(async () => /Opening in (20|19)/.test(await text()), "the wait starts");
   assert.ok((await tabOf(tab)).url.startsWith(BLOCK_PAGE), "and nothing opens during it");
   // Skip the rest of the wait.
   await edit("pass.from = Date.now()");
   await eventually(async () => (await tabOf(tab)).url === want, "then the page opens");
-  const other = await openTab(`${otherOrigin}/form.html`);
-  await isBlockPage(other);
+  await sleep(500);
+  for (const t of [typing, waiting]) await isBlockPage(t);
+  for (const t of [typing, waiting]) await inExtension(`chrome.tabs.update(${t}, { active: true }).then(() => true)`);
+  await eventually(async () => (await tabOf(waiting)).url === `${otherOrigin}/page2.html?waiting`, "another tab follows when the user looks at it");
+  assert.equal(await inPage(pageOf("typing"), `document.querySelector("#need").offsetParent && document.querySelector("#need").value`), "Find Sam's message", "but not one they are typing in");
+  await inExtension(`chrome.tabs.remove([${typing}, ${waiting}]).then(() => true)`);
+  // Links, new tabs and redirects on that site all work; other blocked sites stay blocked.
+  await inExtension(`void (self.bounced = [], chrome.tabs.onUpdated.addListener((id, c) => c.url?.startsWith("${BLOCK_PAGE}") && self.bounced.push(c.url)))`);
+  const other = await openTab(`${otherOrigin}/form.html?links`);
+  await eventually(() => inPage(`${otherOrigin}/form.html?links`, `document.querySelector("a[href]:not([target])").click(); true`), "the form loads");
+  await eventually(async () => (await tabOf(other)).url === `${otherOrigin}/page2.html`, "a link opens");
+  const hops = [];
+  for (const [from, to] of [["/go.html", "/slow.html"], ["/moved", "/page2.html?moved"]]) {
+    const hop = await openTab(otherOrigin + from);
+    hops.push(hop);
+    await eventually(async () => inPage(otherOrigin + to, "document.readyState === 'complete'"), `${from} gets to ${to}`);
+  }
+  assert.deepEqual(await inExtension("self.bounced"), [], "without the block page, not even for a moment");
+  const secret = await openTab(`${site}/secret`);
+  await isBlockPage(secret);
   // Time runs out by itself, also on a page with a draft the user does not want to leave.
   await inExtension(`chrome.tabs.update(${tab}, { active: true }).then(() => true)`);
   const { targetInfos } = await user.send("Target.getTargets");
@@ -1485,6 +1508,7 @@ await step("blocked sites: a pass opens one page for a while, and there is no qu
   await edit("pass.until = Date.now() + 1500");
   await eventually(async () => stayed, "the page asks to stay");
   await eventually(async () => !(await tabOf(tab)).active, "the draft is out of sight");
+  for (const t of [other, ...hops]) await isBlockPage(t);
   assert.equal((await tabOf(tab)).url, want, "but not lost");
   // Later checks leave it alone: no more questions, and it does not come back to the front.
   await sleep(500);
@@ -1496,30 +1520,12 @@ await step("blocked sites: a pass opens one page for a while, and there is no qu
   await user.send("Runtime.evaluate", { expression: `removeEventListener("beforeunload", window.stay)` }, sessionId);
   await user.send("Target.detachFromTarget", { sessionId });
   // Without a draft in the way, the next pass ends like any other.
-  const again = (ms) => inExtension(`chrome.storage.local.get("blocked").then(({ blocked }) => chrome.storage.local.set({ blocked: { ...blocked, passes: [{ rule: "localhost", url: ${JSON.stringify(want)}, reason: "test", from: Date.now() - 20000, until: Date.now() + ${ms} }] } }))`);
+  const again = (ms) => inExtension(`chrome.storage.local.get("blocked").then(({ blocked }) => chrome.storage.local.set({ blocked: { ...blocked, passes: [{ rule: "localhost", from: Date.now() - 20000, until: Date.now() + ${ms} }] } }))`);
   await again(60_000);
   await sleep(300);
   assert.equal((await tabOf(tab)).url, want);
   await again(0);
   await isBlockPage(tab);
-
-  // A page that sends the user on: the pass goes along, without a fuss.
-  const passFor = (path) => inExtension(`chrome.storage.local.get("blocked").then(({ blocked }) => chrome.storage.local.set({ blocked: { ...blocked, passes: [{ rule: "localhost", url: ${JSON.stringify(otherOrigin)} + "${path}", reason: "test", from: Date.now(), until: Date.now() + 60000 }] } }))`);
-  await inExtension(`void (self.writes = 0, chrome.storage.onChanged.addListener((c, area) => area === "local" && self.writes++))`);
-  const hops = [];
-  // Not even for a moment to the block page and back.
-  await inExtension(`void (self.bounced = [], chrome.tabs.onUpdated.addListener((id, c) => c.url?.startsWith("${BLOCK_PAGE}") && self.bounced.push(id)))`);
-  for (const [from, to] of [["/go.html", "/slow.html"], ["/moved", "/page2.html?moved"]]) {
-    await passFor(from);
-    const hop = await openTab(otherOrigin + from);
-    hops.push(hop);
-    await eventually(async () => inPage(otherOrigin + to, "document.readyState === 'complete'"), `${from} gets to ${to}`);
-    await sleep(300);
-    assert.equal((await tabOf(hop)).url, otherOrigin + to);
-    assert.ok(!(await inExtension("self.bounced")).includes(hop), `${from} goes straight on`);
-  }
-  assert.ok((await inExtension("self.writes")) <= 6, `few writes: ${await inExtension("self.writes")}`);
-  await passFor("/none");
 
   const spa = await openTab(`${site}/page2.html?spa`);
   await eventually(() => inPage(`${site}/page2.html?spa`, `history.pushState({}, "", "/secret/feed"); true`), "the page moves without loading");
@@ -1538,7 +1544,7 @@ await step("blocked sites: a pass opens one page for a while, and there is no qu
   // A web page cannot talk to the block: it has no way to reach the extension at all.
   assert.equal(await inPage(`${site}`, "typeof chrome?.runtime?.sendMessage"), "undefined");
 
-  await inExtension(`chrome.storage.local.remove("blocked").then(() => chrome.tabs.remove([${[...hops, tab, other, spa, extensions, popupTab, still]}])).then(() => true)`);
+  await inExtension(`chrome.storage.local.remove("blocked").then(() => chrome.tabs.remove([${[...hops, secret, tab, other, spa, extensions, popupTab, still]}])).then(() => true)`);
 });
 
 await step("blocked sites: the common ones in one click", async () => {

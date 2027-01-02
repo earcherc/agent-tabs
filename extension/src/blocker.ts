@@ -7,8 +7,7 @@ import {
   blockingRule,
   canUndo,
   EMPTY,
-  endPasses,
-  followPass,
+  endPass,
   keepSite,
   minutesLeft,
   parseRule,
@@ -16,9 +15,9 @@ import {
   PASS_MINUTES,
   removeSite,
   requestPass,
-  settlingPass,
   tidy,
   type BlockState,
+  type Pass,
   type PassRequest,
 } from "./block";
 import { createKeyedQueue, createQueue } from "./serial";
@@ -31,8 +30,8 @@ const PAGE = chrome.runtime.getURL("blocked.html");
 /** What the block page and the popup show. */
 export interface BlockView {
   sites: Array<{ rule: string; removeAt?: number; canUndo: boolean }>;
-  /** The running or waiting pass: for the page asked about, or else the one that ends last. */
-  pass?: { rule: string; url?: string; reason: string; from: number; until: number };
+  /** Running or waiting: the one for the page asked about, or else all of them. */
+  passes: Pass[];
   minutesLeft: number;
   minuteChoices: number[];
   /** Only when asked about a page: the rule that blocks it. */
@@ -72,7 +71,7 @@ function change(next: (state: BlockState, now: number) => BlockState): Promise<v
 async function onStateChanged(): Promise<void> {
   const now = Date.now();
   const state = await blockState();
-  // Sites whose delay is over, and the reasons and addresses of earlier days.
+  // Sites whose delay is over, and the passes of earlier days.
   const kept = tidy(state, now);
   if (kept.sites.length !== state.sites.length || kept.passes.length !== state.passes.length) return change((s) => s);
   const ends = state.passes.map((p) => p.until).filter((t) => t > now);
@@ -163,9 +162,6 @@ async function cover(tabId: number, windowId: number): Promise<void> {
   });
 }
 
-/** The last two addresses each tab set out for, to follow a redirect of the page a pass opened. */
-const trail = new Map<number, string[]>();
-
 // Tabs of the user that refused to close their blocked page (an unsaved draft). They are only
 // kept out of sight: asking again would bring them to the front.
 const REFUSED = "blockedRefused";
@@ -198,7 +194,6 @@ async function enforce(tabId: number, url?: string): Promise<void> {
     if (tab && (await inView(tab))) await cover(tabId, tab.windowId);
     return;
   }
-  if (await followed(tabId, blocked)) return;
   if (url === undefined && (await refused(tabId))) return cover(tabId, tab.windowId);
   await retryWhileDragging(() => chrome.tabs.update(tabId, { url: blockPage(blocked) }));
   // Give a slow page, or the user answering "Leave site?", a few seconds.
@@ -210,16 +205,6 @@ async function enforce(tabId: number, url?: string): Promise<void> {
   }
   await refused(tabId, true);
   await cover(tabId, tab.windowId);
-}
-
-async function followed(tabId: number, to: string): Promise<boolean> {
-  // For a redirect in a new tab Chrome reports the final address first, then where it set out for.
-  for (let i = 0; i < 4 && settlingPass(await blockState(), to, Date.now()); i++) {
-    if (i) await new Promise((r) => setTimeout(r, 50));
-    // In turn with other changes: two events can report the same redirect.
-    await change((state, now) => (trail.get(tabId) ?? []).reduce((s, from) => followPass(s, from, to, now) ?? s, state));
-  }
-  return !(await userBlockedFrom(to));
 }
 
 function check(tabId: number, url?: string): void {
@@ -245,10 +230,10 @@ export async function recheckBlocks(): Promise<void> {
 async function view(url?: string): Promise<BlockView> {
   const now = Date.now();
   const state = tidy(await blockState(), now);
-  const pass = url === undefined ? state.passes.filter((p) => p.until > now).sort((a, b) => b.until - a.until)[0] : passFor(state, url, now);
+  const pass = url === undefined ? undefined : passFor(state, url, now);
   return {
     sites: state.sites.map((s) => ({ rule: s.rule, removeAt: s.removeAt, canUndo: canUndo(s, now) })),
-    pass,
+    passes: url === undefined ? state.passes.filter((p) => p.until > now) : pass ? [pass] : [],
     minutesLeft: minutesLeft(state, now),
     minuteChoices: PASS_MINUTES,
     rule: url === undefined ? undefined : blockingRule(state, url, now),
@@ -281,7 +266,7 @@ async function onPageMessage(message: any): Promise<{ error: string } | { view: 
       });
       break;
     case "end":
-      await change((state, now) => endPasses(state, now, message.url));
+      await change((state, now) => endPass(state, String(message.rule), now));
       break;
   }
   return error ? { error } : { view: await view(message.url) };
@@ -295,7 +280,6 @@ export function startBlocker(h: Host): void {
   chrome.webNavigation.onBeforeNavigate.addListener((d) => {
     // A prerendered page is not shown yet; tabs.onUpdated reports it when it is.
     if (d.frameId !== 0 || d.documentLifecycle === "prerender") return;
-    trail.set(d.tabId, [...(trail.get(d.tabId) ?? []), d.url].slice(-2));
     check(d.tabId, d.url);
   });
   // Also catches pages that change their address without loading (youtube.com to a Short).
@@ -304,10 +288,7 @@ export function startBlocker(h: Host): void {
   });
   chrome.tabs.onActivated.addListener(({ tabId }) => check(tabId));
   chrome.tabs.onAttached.addListener((tabId) => check(tabId));
-  chrome.tabs.onRemoved.addListener((tabId) => {
-    trail.delete(tabId);
-    void refused(tabId, false);
-  });
+  chrome.tabs.onRemoved.addListener((tabId) => void refused(tabId, false));
   // A minimized window came back.
   chrome.windows.onFocusChanged.addListener((windowId) => {
     if (windowId === chrome.windows.WINDOW_ID_NONE) return;

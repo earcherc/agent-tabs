@@ -122,7 +122,7 @@ async function blocked(message: Record<string, unknown> = {}) {
     error.textContent = result.error;
     return false;
   }
-  const { sites, pass, minutesLeft } = result.view;
+  const { sites, passes, minutesLeft } = result.view;
   $("#blocked-intro").hidden = sites.length > 0;
   $("#blocked-left").hidden = !sites.length;
   const details = $<HTMLDetailsElement>("#common");
@@ -154,8 +154,8 @@ async function blocked(message: Record<string, unknown> = {}) {
         : button(s.canUndo ? "Undo" : "Remove in 24 h", `Unblock ${s.rule}${s.canUndo ? "" : " in 24 hours"}`, { action: "remove", rule: s.rule }),
     ),
   );
-  if (pass) {
-    rows.unshift(el("li", { class: "row-head pass" }, el("span", { class: "site" }, el("strong", {}, `Open until ${clock(pass.until)}`), el("small", { class: "muted" }, ` ${pass.reason}`)), button("End now", "End now", { action: "end" })));
+  for (const pass of passes) {
+    rows.unshift(el("li", { class: "row-head pass" }, el("span", { class: "site" }, el("strong", {}, `Open until ${clock(pass.until)}`), el("small", { class: "muted" }, ` ${pass.rule}`)), button("End now", `Block ${pass.rule} again now`, { action: "end", rule: pass.rule })));
   }
   $("#blocked-sites").replaceChildren(...rows);
   return true;
