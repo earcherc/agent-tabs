@@ -1460,21 +1460,32 @@ await step("blocked sites: a pass opens the site for a while, and there is no qu
   const want = `${otherOrigin}/page2.html?want`;
   const tab = await openTab(want);
   await isBlockPage(tab);
-  const text = () => inPage(BLOCK_PAGE, "document.body.innerText");
+  const pageOf = (name) => `${BLOCK_PAGE}?url=${encodeURIComponent(`${otherOrigin}/page2.html?${name}`)}`;
+  const text = () => inPage(pageOf("want"), "document.body.innerText");
   await eventually(async () => (await text()).includes("localhost is blocked"), "the block page says what is blocked");
-  await inPage(BLOCK_PAGE, `document.querySelector("#copy").click()`);
+  await inPage(pageOf("want"), `document.querySelector("#copy").click()`);
   assert.match(await text(), /Say what you need first/, "an agent has to know");
-  await inPage(BLOCK_PAGE, `document.querySelector("#myself").click(); document.querySelector("#open").click()`);
+  // Two more blocked pages of that site, one with a request for an agent half written.
+  const [typing, waiting] = [await openTab(`${otherOrigin}/page2.html?typing`, ", active: false"), await openTab(`${otherOrigin}/page2.html?waiting`, ", active: false")];
+  for (const t of [typing, waiting]) await isBlockPage(t);
+  await eventually(() => inPage(pageOf("typing"), `document.querySelector("#need").value = "Find Sam's message"; true`), "the page loads");
+  await inPage(pageOf("want"), `document.querySelector("#myself").click(); document.querySelector("#open").click()`);
   await eventually(async () => /Opening in (20|19)/.test(await text()), "the wait starts");
   assert.ok((await tabOf(tab)).url.startsWith(BLOCK_PAGE), "and nothing opens during it");
   // Skip the rest of the wait.
   await edit("pass.from = Date.now()");
   await eventually(async () => (await tabOf(tab)).url === want, "then the page opens");
+  await sleep(500);
+  for (const t of [typing, waiting]) await isBlockPage(t);
+  for (const t of [typing, waiting]) await inExtension(`chrome.tabs.update(${t}, { active: true }).then(() => true)`);
+  await eventually(async () => (await tabOf(waiting)).url === `${otherOrigin}/page2.html?waiting`, "another tab follows when the user looks at it");
+  assert.equal(await inPage(pageOf("typing"), `document.querySelector("#need").offsetParent && document.querySelector("#need").value`), "Find Sam's message", "but not one they are typing in");
+  await inExtension(`chrome.tabs.remove([${typing}, ${waiting}]).then(() => true)`);
   // Links, new tabs and redirects on that site all work; other blocked sites stay blocked.
   await inExtension(`void (self.bounced = [], chrome.tabs.onUpdated.addListener((id, c) => c.url?.startsWith("${BLOCK_PAGE}") && self.bounced.push(c.url)))`);
   const other = await openTab(`${otherOrigin}/form.html?links`);
-  await inPage(`${otherOrigin}/form.html?links`, `document.querySelector("a[href]:not([target])").click()`);
-  await eventually(() => inPage(`${otherOrigin}/page2.html`, "document.readyState === 'complete'"), "a link opens");
+  await eventually(() => inPage(`${otherOrigin}/form.html?links`, `document.querySelector("a[href]:not([target])").click(); true`), "the form loads");
+  await eventually(async () => (await tabOf(other)).url === `${otherOrigin}/page2.html`, "a link opens");
   const hops = [];
   for (const [from, to] of [["/go.html", "/slow.html"], ["/moved", "/page2.html?moved"]]) {
     const hop = await openTab(otherOrigin + from);

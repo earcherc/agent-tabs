@@ -7,7 +7,7 @@ import {
   COMMON_SITES,
   DAILY_MINUTES,
   EMPTY,
-  endPasses,
+  endPass,
   keepSite,
   minutesLeft,
   parseRule,
@@ -142,14 +142,14 @@ describe("passes", () => {
 
   it("only counts the minutes used when it ends early", () => {
     const state = pass(blocking("x.com"), thread, 15);
-    expect(minutesLeft(endPasses(state, start + 4 * MIN), start + 5 * MIN)).toBe(DAILY_MINUTES - 4);
-    expect(endPasses(state, NOON + 1).passes).toEqual([]);
+    expect(minutesLeft(endPass(state, "x.com", start + 4 * MIN), start + 5 * MIN)).toBe(DAILY_MINUTES - 4);
+    expect(endPass(state, "x.com", NOON + 1).passes).toEqual([]);
   });
 
   it("ends one site's pass and leaves the other's", () => {
     let state = pass(blocking("x.com", "reddit.com"), thread, 15);
     state = pass(state, "https://reddit.com/", 5);
-    state = endPasses(state, start + 1, "https://reddit.com/r/all");
+    state = endPass(state, "reddit.com", start + 1);
     expect(passFor(state, "https://reddit.com/", start + 1)).toBeUndefined();
     expect(blockedFor(state, thread, start + 1)).toBeUndefined();
   });

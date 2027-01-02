@@ -29,10 +29,12 @@ const go = async () => {
 };
 
 function render(): void {
-  const { rule, pass } = view;
+  const { rule } = view;
   // Unblocked meanwhile, or the address was never blocked.
   if (!rule) return void go();
-  leaving = !!pass; // asked for here or in another tab; gone when ended in the popup
+  // Asked for here or in another tab. What the user is typing for an agent stays.
+  const pass = !$("#pass").hidden || !need.value.trim() ? view.passes[0] : undefined;
+  leaving = !!pass;
   const extensions = rule === EXTENSIONS_PAGE;
   const title = extensions ? "Extensions are locked while sites are blocked" : params.has("agent") ? `An agent is using ${rule}` : `${rule} is blocked`;
   $("#title").textContent = document.title = title;
@@ -58,13 +60,14 @@ function render(): void {
 }
 
 function tick(): void {
-  const pass = view?.pass;
-  if (!pass) return;
+  const pass = view?.passes[0];
+  if (!pass || !leaving) return;
   const seconds = Math.ceil((pass.from - Date.now()) / 1000);
   if (seconds > 0) $("#count").textContent = `Opening in ${seconds}`;
-  else if (leaving) {
+  // A tab in the background waits until the user looks at it; by then the time may be up.
+  else if (!document.hidden) {
     leaving = false;
-    void go();
+    void (pass.until > Date.now() ? go() : send());
   }
 }
 setInterval(tick, 250);
@@ -97,7 +100,7 @@ $("#ask").addEventListener("submit", async (e) => {
 });
 
 $("#cancel").addEventListener("click", () => {
-  void send({ action: "end" });
+  void send({ action: "end", rule: view.rule });
 });
 
 // A pass or a change to the list from another tab or the popup.

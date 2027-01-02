@@ -167,12 +167,10 @@ export function requestPass(state: BlockState, req: PassRequest, now: number): {
   return { state: { ...state, passes: [...state.passes, pass] }, pass };
 }
 
-/** End the pass for `url`, or every one. Only the minutes used count towards today. */
-export function endPasses(state: BlockState, now: number, url?: string): BlockState {
-  const only = url === undefined ? undefined : passFor(state, url, now);
-  if (url !== undefined && !only) return state;
+/** End the pass for what `rule` blocks. Only the minutes used count towards today. */
+export function endPass(state: BlockState, rule: string, now: number): BlockState {
   return {
     ...state,
-    passes: state.passes.flatMap((p) => (p.until <= now || (only && p !== only) ? [p] : p.from >= now ? [] : [{ ...p, until: now }])),
+    passes: state.passes.flatMap((p) => (p.rule !== rule || p.until <= now ? [p] : p.from >= now ? [] : [{ ...p, until: now }])),
   };
 }

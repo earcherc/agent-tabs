@@ -7,7 +7,7 @@ import {
   blockingRule,
   canUndo,
   EMPTY,
-  endPasses,
+  endPass,
   keepSite,
   minutesLeft,
   parseRule,
@@ -17,6 +17,7 @@ import {
   requestPass,
   tidy,
   type BlockState,
+  type Pass,
   type PassRequest,
 } from "./block";
 import { createKeyedQueue, createQueue } from "./serial";
@@ -29,8 +30,8 @@ const PAGE = chrome.runtime.getURL("blocked.html");
 /** What the block page and the popup show. */
 export interface BlockView {
   sites: Array<{ rule: string; removeAt?: number; canUndo: boolean }>;
-  /** The running or waiting pass: for the page asked about, or else the one that ends last. */
-  pass?: { rule: string; from: number; until: number };
+  /** Running or waiting: the one for the page asked about, or else all of them. */
+  passes: Pass[];
   minutesLeft: number;
   minuteChoices: number[];
   /** Only when asked about a page: the rule that blocks it. */
@@ -229,10 +230,10 @@ export async function recheckBlocks(): Promise<void> {
 async function view(url?: string): Promise<BlockView> {
   const now = Date.now();
   const state = tidy(await blockState(), now);
-  const pass = url === undefined ? state.passes.filter((p) => p.until > now).sort((a, b) => b.until - a.until)[0] : passFor(state, url, now);
+  const pass = url === undefined ? undefined : passFor(state, url, now);
   return {
     sites: state.sites.map((s) => ({ rule: s.rule, removeAt: s.removeAt, canUndo: canUndo(s, now) })),
-    pass,
+    passes: url === undefined ? state.passes.filter((p) => p.until > now) : pass ? [pass] : [],
     minutesLeft: minutesLeft(state, now),
     minuteChoices: PASS_MINUTES,
     rule: url === undefined ? undefined : blockingRule(state, url, now),
@@ -265,7 +266,7 @@ async function onPageMessage(message: any): Promise<{ error: string } | { view: 
       });
       break;
     case "end":
-      await change((state, now) => endPasses(state, now, message.url));
+      await change((state, now) => endPass(state, String(message.rule), now));
       break;
   }
   return error ? { error } : { view: await view(message.url) };
