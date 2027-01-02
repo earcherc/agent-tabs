@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   addSite,
   blockedFor,
+  COMMON_SITES,
   DAILY_MINUTES,
   EMPTY,
   endPasses,
@@ -37,6 +38,8 @@ describe("parseRule", () => {
     ["news.ycombinator.com/news?p=2", "news.ycombinator.com/news"],
     ["localhost:3000", "localhost"],
   ])("%s -> %s", (typed, rule) => expect(parseRule(typed)).toBe(rule));
+
+  it.each(COMMON_SITES)("keeps the common site %s as it is", (_, rule) => expect(parseRule(rule)).toBe(rule));
 
   it.each(["", "reddit", "com", "not a site", "http://"])("refuses %j", (typed) => expect(parseRule(typed)).toBeUndefined());
 });

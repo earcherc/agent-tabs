@@ -76,6 +76,14 @@ kbd { font: 600 11px ui-monospace, monospace; border: 1px solid var(--line); bor
 #blocked-add { display: flex; gap: 8px; margin-top: 8px; }
 #blocked-add input { flex: 1; min-width: 0; font: inherit; padding: 4px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); }
 #blocked-error { margin: 8px 0 0; }
+#common { margin-top: 8px; }
+#common summary { cursor: pointer; }
+#common-sites { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+#common-sites label { position: relative; cursor: pointer; }
+#common-sites input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+#common-sites span { display: block; padding: 2px 9px; font-size: 12px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); text-decoration: line-through; }
+#common-sites :checked + span { border-color: var(--accent); color: var(--fg); text-decoration: none; }
+#common-sites :focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .blocked { font-size: 16px; }
 .blocked main { width: min(480px, 100%); margin: 0 auto; padding: 22vh 24px 32px; }

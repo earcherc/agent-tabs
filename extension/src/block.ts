@@ -16,6 +16,20 @@ export const MIN_REASON = 8;
 export const SETTLE_MS = 10_000;
 /** Blocked along with the first site: this page can switch the extension, and the block, off. */
 export const EXTENSIONS_PAGE = "chrome://extensions";
+/** Offered in the popup, to block in one go. */
+export const COMMON_SITES = [
+  ["X", "x.com"],
+  ["Instagram", "instagram.com"],
+  ["YouTube", "youtube.com"],
+  ["TikTok", "tiktok.com"],
+  ["Facebook", "facebook.com"],
+  ["Reddit", "reddit.com"],
+  ["Threads", "threads.com"],
+  ["Snapchat", "snapchat.com"],
+  ["Pinterest", "pinterest.com"],
+  ["Twitch", "twitch.tv"],
+  ["Netflix", "netflix.com"],
+] as const;
 
 export interface BlockedSite {
   /** "reddit.com" or "youtube.com/shorts": that host and its subdomains, from that path down. */

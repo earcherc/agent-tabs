@@ -27,6 +27,16 @@
     </div>
     <p id="blocked-intro" class="muted">Agents can still use these sites, out of your sight.</p>
     <ul id="blocked-sites" class="list"></ul>
+    <details id="common" hidden>
+      <summary>Common distractions</summary>
+      <form id="common-add">
+        <div id="common-sites" role="group" aria-label="Common distractions"></div>
+        <div class="row-head">
+          <small class="muted">After 10 minutes, taking one off takes 24 hours.</small>
+          <button id="common-block" class="primary small"></button>
+        </div>
+      </form>
+    </details>
     <form id="blocked-add">
       <input id="blocked-new" aria-label="Site to block" placeholder="reddit.com" autocomplete="off" spellcheck="false" />
       <button class="small">Block</button>
