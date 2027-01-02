@@ -20,6 +20,20 @@
     <p id="no-sessions" class="muted">No agent is using the browser. Ask your agent to do something on the web: it works on web pages in its own tab group.</p>
   </section>
 
+  <section id="blocked">
+    <div class="row-head">
+      <h2>Blocked for you</h2>
+      <span id="blocked-left" class="muted" hidden></span>
+    </div>
+    <p id="blocked-intro" class="muted">Agents can still use these sites, out of your sight.</p>
+    <ul id="blocked-sites" class="list"></ul>
+    <form id="blocked-add">
+      <input id="blocked-new" aria-label="Site to block" placeholder="reddit.com" autocomplete="off" spellcheck="false" />
+      <button class="small">Block</button>
+    </form>
+    <p id="blocked-error" class="error" role="alert" hidden></p>
+  </section>
+
   <section>
     <div class="row-head">
       <h2>Workflow recorder</h2>

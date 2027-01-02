@@ -40,6 +40,7 @@ Errors carry a code in brackets:
 - `[stale_ref]`: take a new snapshot.
 - `[dialog_open]`: answer it with `browser_dialog`.
 - `[restricted]`: not a web page (see above). Do not try another way in; ask the user.
+- `[blocked_for_user]`: the user blocked this site for themselves so it cannot distract them. You may use it in your background tab. Never show it to them: no `focus: true`, no hand-over, no suggestion to go and look. Do the work and put the answer, with what they need from the page, in chat. If only they can do a step (log in), say so and end your turn: they can open the page themselves for a few minutes.
 - `[interrupted]`: the user pressed Esc or Stop and took over. **Stop and ask the user**; do not retry or work around it. The page offers them Hand back with a note, which arrives in this thread as a new message.
 - `[no_extension]`: the Chrome extension is not connected. Tell the user to open Chrome (setup: `agent-tabs doctor`), or use `browser: "isolated"` if their accounts are not needed.
 

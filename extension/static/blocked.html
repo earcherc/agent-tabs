@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width" />
+  <title>Blocked</title>
+  <link rel="icon" href="icons/icon32.png" />
+  <link rel="stylesheet" href="ui.css" />
+</head>
+<body class="blocked">
+  <main>
+    <h1 id="title"></h1>
+    <form id="ask" hidden>
+      <label for="need">What do you need?</label>
+      <textarea id="need" rows="3" maxlength="200" autofocus></textarea>
+      <div id="agent" class="actions">
+        <button type="button" id="copy" class="primary">Copy for an agent</button>
+        <button type="button" id="myself" class="ghost">Open it myself</button>
+      </div>
+      <div id="pass" hidden>
+        <fieldset id="scope">
+          <legend>Open</legend>
+          <label><input type="radio" name="scope" value="page" checked /> This page</label>
+          <label><input type="radio" name="scope" value="site" /> <span id="all"></span></label>
+        </fieldset>
+        <fieldset>
+          <legend>For</legend>
+          <span id="minutes"></span>
+        </fieldset>
+        <div class="actions">
+          <button id="open">Open in 20 seconds</button>
+          <span id="left" class="muted"></span>
+        </div>
+      </div>
+      <p id="note" role="status"></p>
+    </form>
+    <div id="waiting" hidden>
+      <p id="count" role="timer"></p>
+      <button type="button" id="cancel">Never mind</button>
+    </div>
+  </main>
+  <script src="blocked.js"></script>
+</body>
+</html>

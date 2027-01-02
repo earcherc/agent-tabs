@@ -37,6 +37,7 @@ import {
   updateSettings,
   type Session,
 } from "./sessions";
+import { enforceEverywhere, startBlocker } from "./blocker";
 import { tabBefore, tabToRestore } from "./focus";
 import { isUsableTabUrl } from "./urls";
 
@@ -160,6 +161,8 @@ async function handleRpc(req: RequestMessage): Promise<ResponseMessage> {
   if (req.method !== "status") void scheduleIdleDetach();
   try {
     const result = await dispatch(req.session, req.method, req.params ?? {});
+    // Tabs left open are the user's again, blocked sites included.
+    if (req.method === "session.release") await enforceEverywhere();
     return { type: "response", id: req.id, result };
   } catch (err) {
     // If the user interrupted mid-command, report that rather than a CDP detach error. Not to
@@ -350,6 +353,12 @@ function noteChild(tabId: number, source: number, authoritative: boolean): void 
   setTimeout(() => openedBy.delete(tabId), 5_000);
 }
 
+/** A page just opened this tab, so it came to the front by itself. */
+function isFreshPopup(tabId: number): boolean {
+  const child = openedBy.get(tabId);
+  return !!child && Date.now() - child.at < 1_000;
+}
+
 /**
  * A page the agent works in from the background opened a popup or a target=_blank tab, and
  * Chrome brought it to the front. Agents work in the background: put the user's tab back.
@@ -379,6 +388,14 @@ async function keepUserInFront(tabId: number, windowId: number, before: number |
   setTimeout(() => decided.delete(tabId), 10_000);
   if (restore !== undefined) await chrome.tabs.update(restore, { active: true }).catch(() => {});
 }
+
+startBlocker({
+  async adopt(tab) {
+    const source = openedBy.get(tab.id!)?.source ?? tab.openerTabId;
+    if (source !== undefined) await adoptChildTab(tab.id!, source);
+  },
+  before: (tab) => ({ tabId: tabBefore(tab.id!, activeTab.get(tab.windowId), previousTab.get(tab.windowId)), jumped: isFreshPopup(tab.id!) }),
+});
 
 chrome.tabs.onActivated.addListener(({ tabId, windowId }) => {
   const before = activeTab.get(windowId);
