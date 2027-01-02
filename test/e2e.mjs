@@ -1541,6 +1541,42 @@ await step("blocked sites: a pass opens one page for a while, and there is no qu
   await inExtension(`chrome.storage.local.remove("blocked").then(() => chrome.tabs.remove([${[...hops, tab, other, spa, extensions, popupTab, still]}])).then(() => true)`);
 });
 
+await step("blocked sites: the common ones in one click", async () => {
+  await inExtension(`chrome.storage.local.remove("blocked").then(() => true)`);
+  const popup = `chrome-extension://${EXTENSION_ID}/popup.html`;
+  const popupTab = await openTab(popup, ", active: false");
+  const button = () => inPage(popup, `document.querySelector("#common-block").textContent`);
+  const shown = () => inPage(popup, `[...document.querySelectorAll("#common-sites label:not([hidden])")].map((l) => l.textContent).join()`);
+  await eventually(async () => inPage(popup, `document.querySelector("#common").open`), "the list is open for someone starting out");
+  assert.equal(await button(), "Block 11");
+  const press = () => inPage(popup, `document.querySelector("#common-sites [value='youtube.com']").click()`);
+  await press();
+  await inPage(popup, `void (document.querySelector("#blocked-left").textContent = "stale")`);
+  await eventually(async () => (await inPage(popup, `document.querySelector("#blocked-left").textContent`)) !== "stale", "the popup refreshes");
+  assert.equal(await button(), "Block 10", "which keeps what was unticked");
+  await inPage(popup, type("#blocked-new", "example.test"));
+  await eventually(async () => (await inPage(popup, `document.querySelector("#blocked-sites").innerText`)).includes("example.test"), "a typed site is added");
+  await press();
+  assert.equal(await button(), "Block 11");
+  await inPage(popup, type("#blocked-new", "youtube.com/shorts"));
+  await eventually(async () => (await button()) === "Block 10", "blocking a part of a site unpicks the rest");
+  assert.ok(await inPage(popup, `document.querySelector("#common").open`), "without folding the list away");
+  await inPage(popup, `document.querySelector("#common-block").click()`);
+  await eventually(async () => (await shown()) === "YouTube", "only the unticked one is still offered");
+  await eventually(async () => !(await inPage(popup, `document.querySelector("#common").open`)), "folded away");
+  const { blocked } = await inExtension(`chrome.storage.local.get("blocked")`);
+  assert.equal(blocked.sites.length, 12);
+  assert.ok(!blocked.sites.some((s) => s.rule === "youtube.com"));
+  const x = await openTab("https://x.com/home");
+  await isBlockPage(x);
+  // A site on its way off is not offered, and one blocked in part is not picked.
+  await inExtension(`chrome.storage.local.set({ blocked: { sites: [{ rule: "reddit.com", addedAt: 0, removeAt: Date.now() + 60000 }, { rule: "youtube.com/shorts", addedAt: 0 }], passes: [] } }).then(() => chrome.tabs.reload(${popupTab})).then(() => true)`);
+  await eventually(async () => (await button()) === "Block 9", "nine are picked");
+  assert.ok(!(await shown()).includes("Reddit"));
+  assert.ok((await shown()).includes("YouTube"));
+  await inExtension(`chrome.storage.local.remove("blocked").then(() => chrome.tabs.remove([${popupTab}, ${x}])).then(() => true)`);
+});
+
 // ---- teardown --------------------------------------------------------------------------
 watcherOn = false;
 await mcp.close().catch(() => {});

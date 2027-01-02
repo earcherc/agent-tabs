@@ -1,3 +1,4 @@
+import { COMMON_SITES } from "./block";
 import type { BlockView } from "./blocker";
 import type { Recording } from "./recording";
 import { COLOR_HEX } from "./identity";
@@ -91,6 +92,26 @@ $<HTMLInputElement>("#profile").addEventListener("keydown", e => {
 });
 $<HTMLInputElement>("#profile").addEventListener("change", (e) => action({ action: "settings", patch: { profile: (e.target as HTMLInputElement).value.trim() } }));
 
+// Common sites not on the list yet, all picked. Made once, so the refresh keeps what the user unpicked.
+const common = COMMON_SITES.map(([name, rule]) => {
+  const box = el("input", { type: "checkbox", value: rule, checked: "" }) as HTMLInputElement;
+  const label = el("label", { title: rule }, box, el("span", {}, name));
+  $("#common-sites").append(label);
+  return { box, label };
+});
+const seen = new Set<string>();
+const picked = () => common.filter(({ box, label }) => !label.hidden && box.checked).map(({ box }) => box.value);
+function countCommon() {
+  const n = picked().length;
+  $("#common-block").textContent = n ? `Block ${n}` : "Block";
+  $<HTMLButtonElement>("#common-block").disabled = !n;
+}
+$("#common-sites").addEventListener("change", countCommon);
+$("#common-add").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (await blocked({ action: "add", sites: picked().join(" ") })) $<HTMLDetailsElement>("#common").open = false;
+});
+
 // Sites blocked for the user. Typing in the box must survive the two-second refresh, so only the
 // list around it is redrawn.
 async function blocked(message: Record<string, unknown> = {}) {
@@ -104,6 +125,18 @@ async function blocked(message: Record<string, unknown> = {}) {
   const { sites, pass, minutesLeft } = result.view;
   $("#blocked-intro").hidden = sites.length > 0;
   $("#blocked-left").hidden = !sites.length;
+  const details = $<HTMLDetailsElement>("#common");
+  // Open for someone starting out.
+  if (details.hidden) details.open = !sites.length;
+  // Who blocks a part of a site may want the rest: unpick it, once, so they can still pick it.
+  for (const { rule } of sites) {
+    if (seen.has(rule)) continue;
+    seen.add(rule);
+    for (const { box } of common) if (`.${rule.split("/")[0]}`.endsWith(`.${box.value}`)) box.checked = false;
+  }
+  for (const { box, label } of common) label.hidden = sites.some((s) => s.rule === box.value);
+  details.hidden = common.every(({ label }) => label.hidden);
+  countCommon();
   $("#blocked-left").textContent = `${minutesLeft} min left today`;
   const button = (label: string, name: string, act: Record<string, unknown>) => {
     const b = el("button", { class: "ghost small", "aria-label": name }, label);

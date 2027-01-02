@@ -128,7 +128,7 @@ Agent Tabs reads the caller ID from MCP request metadata (`threadId` or `claudec
 
 ## Block sites for yourself, not your agents
 
-Add a site under **Blocked for you** in the extension popup, such as `reddit.com` or `youtube.com/shorts`. Your agents can still use it in their background tabs. You get a block page instead, including when you switch to an agent’s tab, drag it out, put it in a Split View or watch it from your phone.
+Add a site under **Blocked for you** in the extension popup, such as `reddit.com` or `youtube.com/shorts`. Or block the **Common distractions** in one go: X, Instagram, YouTube, TikTok and others, minus any you untick. Your agents can still use them in their background tabs. You get a block page instead, including when you switch to an agent’s tab, drag it out, put it in a Split View or watch it from your phone.
 
 - **Ask an agent.** Write what you need on the block page and copy it as a prompt.
 - **Open it yourself.** One page, or the whole site, for 5, 10 or 15 minutes after a 20-second wait. You get 30 minutes a day. The page closes when time is up. An unsaved draft stays open behind the block page.
