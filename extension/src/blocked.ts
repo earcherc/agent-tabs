@@ -1,6 +1,6 @@
 // The page the user gets instead of a site they blocked: hand the job to an agent, or open the
 // page for a few minutes after a short wait.
-import { EXTENSIONS_PAGE, MIN_REASON } from "./block";
+import { EXTENSIONS_PAGE } from "./block";
 import type { BlockView } from "./blocker";
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector(sel) as T;
@@ -32,17 +32,15 @@ function render(): void {
   const { rule, pass } = view;
   // Unblocked meanwhile, or the address was never blocked.
   if (!rule) return void go();
-  if (!pass) leaving = false; // ended in the popup
+  leaving = !!pass; // asked for here or in another tab; gone when ended in the popup
   const extensions = rule === EXTENSIONS_PAGE;
   const title = extensions ? "Extensions are locked while sites are blocked" : params.has("agent") ? `An agent is using ${rule}` : `${rule} is blocked`;
   $("#title").textContent = document.title = title;
-  const waiting = leaving && !!pass && pass.from > Date.now();
+  const waiting = !!pass && pass.from > Date.now();
   $("#ask").hidden = waiting;
   $("#waiting").hidden = !waiting;
-  $("#agent").hidden = extensions || !$("#pass").hidden;
   if (extensions) $("#pass").hidden = false;
-  $("#scope").hidden = extensions;
-  $("#all").textContent = `All of ${rule}`;
+  $("#agent").hidden = !$("#pass").hidden;
   $("#left").textContent = view.minutesLeft ? `${view.minutesLeft} min left today` : "No time left today";
   const choices = view.minuteChoices.filter((m) => m <= view.minutesLeft);
   $<HTMLButtonElement>("#open").disabled = !choices.length;
@@ -71,16 +69,12 @@ function tick(): void {
 }
 setInterval(tick, 250);
 
-function hasNeed(): boolean {
-  const ok = need.value.trim().length >= MIN_REASON;
-  note.classList.toggle("error", !ok);
-  note.textContent = ok ? "" : "Say what you need first.";
-  if (!ok) need.focus();
-  return ok;
-}
-
 $("#copy").addEventListener("click", async () => {
-  if (!hasNeed()) return;
+  note.classList.toggle("error", !need.value.trim());
+  if (!need.value.trim()) {
+    note.textContent = "Say what you need first.";
+    return need.focus();
+  }
   const state: { name?: string } = await chrome.runtime.sendMessage({ kind: "popup-state" });
   const profile = state.name ? ` in my “${state.name}” Chrome profile` : "";
   await navigator.clipboard.writeText(
@@ -90,23 +84,19 @@ $("#copy").addEventListener("click", async () => {
 });
 
 $("#myself").addEventListener("click", () => {
-  if (!hasNeed()) return;
   $("#pass").hidden = false;
+  note.textContent = "";
   render();
   $("#open").focus();
 });
 
 $("#ask").addEventListener("submit", async (e) => {
   e.preventDefault();
-  if ($("#pass").hidden || !hasNeed()) return;
-  const picked = (name: string) => $<HTMLInputElement>(`input[name=${name}]:checked`)?.value;
-  if (!(await send({ action: "pass", request: { url, wholeSite: picked("scope") === "site", minutes: Number(picked("minutes")), reason: need.value } }))) return;
-  leaving = true;
-  render();
+  if ($("#pass").hidden) return;
+  await send({ action: "pass", request: { url, minutes: Number($<HTMLInputElement>("input[name=minutes]:checked")?.value) } });
 });
 
 $("#cancel").addEventListener("click", () => {
-  leaving = false;
   void send({ action: "end" });
 });
 
@@ -114,8 +104,4 @@ $("#cancel").addEventListener("click", () => {
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && changes.blocked) void send();
 });
-void send().then(() => {
-  // Opened or reloaded while a pass covers this page.
-  leaving ||= !!view?.pass;
-  if (leaving) render();
-});
+void send();

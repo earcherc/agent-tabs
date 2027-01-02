@@ -155,7 +155,7 @@ async function blocked(message: Record<string, unknown> = {}) {
     ),
   );
   if (pass) {
-    rows.unshift(el("li", { class: "row-head pass" }, el("span", { class: "site" }, el("strong", {}, `Open until ${clock(pass.until)}`), el("small", { class: "muted" }, ` ${pass.reason}`)), button("End now", "End now", { action: "end" })));
+    rows.unshift(el("li", { class: "row-head pass" }, el("span", { class: "site" }, el("strong", {}, `Open until ${clock(pass.until)}`), el("small", { class: "muted" }, ` ${pass.rule}`)), button("End now", "End now", { action: "end" })));
   }
   $("#blocked-sites").replaceChildren(...rows);
   return true;

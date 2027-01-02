@@ -11,9 +11,6 @@ export const UNDO_MS = 10 * MINUTE;
 export const PASS_WAIT_MS = 20_000;
 export const PASS_MINUTES = [5, 10, 15];
 export const DAILY_MINUTES = 30;
-export const MIN_REASON = 8;
-/** reddit.com becomes www.reddit.com, x.com becomes x.com/home: a fresh pass follows its page. */
-export const SETTLE_MS = 10_000;
 /** Blocked along with the first site: this page can switch the extension, and the block, off. */
 export const EXTENSIONS_PAGE = "chrome://extensions";
 /** Offered in the popup, to block in one go. */
@@ -39,14 +36,9 @@ export interface BlockedSite {
   removeAt?: number;
 }
 
-/** A few minutes on one page, or on everything one rule blocks. */
+/** A few minutes on everything one rule blocks: a page is no use when its links are blocked. */
 export interface Pass {
   rule: string;
-  /** Only this page. Absent: everything the rule blocks. */
-  url?: string;
-  /** Where that page sent the user on to; the pass covers both addresses. */
-  movedTo?: string;
-  reason: string;
   from: number;
   until: number;
 }
@@ -84,40 +76,25 @@ function ruleCovers(rule: string, u: URL): boolean {
   return !path || p === path || p.startsWith(`${path}/`);
 }
 
-/** The rule that blocks `url` (passes aside), or undefined. */
+/** The widest rule that blocks `url` (passes aside), or undefined. */
 export function blockingRule(state: BlockState, url: string, now: number): string | undefined {
   const sites = state.sites.filter((s) => s.removeAt === undefined || s.removeAt > now);
   const u = parse(url);
   if (!u || !sites.length) return undefined;
   if (u.protocol === "chrome:" && u.hostname === "extensions") return EXTENSIONS_PAGE;
   if (u.protocol !== "http:" && u.protocol !== "https:") return undefined;
-  return sites.find((s) => ruleCovers(s.rule, u))?.rule;
-}
-
-/** Same page: same path, and every query value the pass was given for (a video id, say). */
-function samePage(pass: string, url: string): boolean {
-  const a = parse(pass);
-  const b = parse(url);
-  const host = (u: URL) => u.host.replace(/^www\./, "");
-  if (!a || !b || host(a) !== host(b) || a.pathname.replace(/\/+$/, "") !== b.pathname.replace(/\/+$/, "")) return false;
-  let same = true;
-  a.searchParams.forEach((v, k) => (same &&= b.searchParams.get(k) === v));
-  return same;
-}
-
-function covers(p: Pass, rule: string | undefined, url: string): boolean {
-  return p.rule === rule && (!p.url || samePage(p.url, url) || (!!p.movedTo && samePage(p.movedTo, url)));
+  return sites.map((s) => s.rule).filter((rule) => ruleCovers(rule, u)).sort((a, b) => a.length - b.length)[0];
 }
 
 export function activePass(state: BlockState, url: string, now: number): Pass | undefined {
   const rule = blockingRule(state, url, now);
-  return state.passes.find((p) => covers(p, rule, url) && p.from <= now && now < p.until);
+  return state.passes.find((p) => p.rule === rule && p.from <= now && now < p.until);
 }
 
 /** The pass the user has, or is waiting for, for `url`. */
 export function passFor(state: BlockState, url: string, now: number): Pass | undefined {
   const rule = blockingRule(state, url, now);
-  return state.passes.find((p) => covers(p, rule, url) && now < p.until);
+  return state.passes.find((p) => p.rule === rule && now < p.until);
 }
 
 /** The rule keeping the user from `url` right now, or undefined when they may see it. */
@@ -173,39 +150,21 @@ export function keepSite(state: BlockState, rule: string): BlockState {
 
 export interface PassRequest {
   url: string;
-  wholeSite: boolean;
   minutes: number;
-  reason: string;
 }
 
 /** A new pass, or why there is none. */
 export function requestPass(state: BlockState, req: PassRequest, now: number): { state: BlockState; pass: Pass } | { error: string } {
   const rule = blockingRule(state, req.url, now);
   if (!rule) return { error: "This page isn’t blocked." };
-  const reason = req.reason.trim().slice(0, 200);
-  if (reason.length < MIN_REASON) return { error: "Say what you need first." };
+  // Asked for in two tabs at once: one pass does for both.
+  const running = passFor(state, req.url, now);
+  if (running) return { state, pass: running };
   if (!PASS_MINUTES.includes(req.minutes)) return { error: "Pick how long you need." };
   if (req.minutes > minutesLeft(state, now)) return { error: `You have ${minutesLeft(state, now)} minutes left today.` };
   const from = now + PASS_WAIT_MS;
-  const whole = req.wholeSite || rule === EXTENSIONS_PAGE;
-  const pass: Pass = { rule, ...(whole ? {} : { url: req.url }), reason, from, until: from + req.minutes * MINUTE };
+  const pass: Pass = { rule, from, until: from + req.minutes * MINUTE };
   return { state: { ...state, passes: [...state.passes, pass] }, pass };
-}
-
-/** A page pass so fresh that its page may still be sending the user on to `url`. */
-export function settlingPass(state: BlockState, url: string, now: number): Pass | undefined {
-  const rule = blockingRule(state, url, now);
-  return state.passes.find((p) => p.rule === rule && p.url && !p.movedTo && p.from <= now && now < p.until && now - p.from <= SETTLE_MS);
-}
-
-/**
- * The page a pass just opened sent the user on, from `from` to `to`: the pass covers that too, once,
- * within what its rule blocks. Undefined when there is no such pass.
- */
-export function followPass(state: BlockState, from: string, to: string, now: number): BlockState | undefined {
-  const pass = settlingPass(state, to, now);
-  if (!pass?.url || !samePage(pass.url, from)) return undefined;
-  return { ...state, passes: state.passes.map((p) => (p === pass ? { ...p, movedTo: to } : p)) };
 }
 
 /** End the pass for `url`, or every one. Only the minutes used count towards today. */
