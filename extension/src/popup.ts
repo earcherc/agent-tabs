@@ -99,6 +99,7 @@ const common = COMMON_SITES.map(([name, rule]) => {
   $("#common-sites").append(label);
   return { box, label };
 });
+const seen = new Set<string>();
 const picked = () => common.filter(({ box, label }) => !label.hidden && box.checked).map(({ box }) => box.value);
 function countCommon() {
   const n = picked().length;
@@ -125,10 +126,13 @@ async function blocked(message: Record<string, unknown> = {}) {
   $("#blocked-intro").hidden = sites.length > 0;
   $("#blocked-left").hidden = !sites.length;
   const details = $<HTMLDetailsElement>("#common");
-  if (details.hidden) {
-    // Open for someone starting out. Who blocked only a part of a site may want the rest.
-    details.open = !sites.length;
-    for (const { box } of common) box.checked = !sites.some((s) => `.${s.rule.split("/")[0]}`.endsWith(`.${box.value}`));
+  // Open for someone starting out.
+  if (details.hidden) details.open = !sites.length;
+  // Who blocks a part of a site may want the rest: unpick it, once, so they can still pick it.
+  for (const { rule } of sites) {
+    if (seen.has(rule)) continue;
+    seen.add(rule);
+    for (const { box } of common) if (`.${rule.split("/")[0]}`.endsWith(`.${box.value}`)) box.checked = false;
   }
   for (const { box, label } of common) label.hidden = sites.some((s) => s.rule === box.value);
   details.hidden = common.every(({ label }) => label.hidden);
