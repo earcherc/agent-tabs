@@ -143,7 +143,8 @@ describe("passes", () => {
     const state = pass(blocking("x.com", "reddit.com"), "https://x.com/");
     const moved = followPass(state, "https://x.com/", "https://x.com/home", start + 2_000)!;
     expect(blockedFor(moved, "https://x.com/home", start + 2_000)).toBeUndefined();
-    expect(blockedFor(moved, "https://x.com/", start + 2_000)).toBe("x.com");
+    expect(blockedFor(moved, "https://x.com/", start + 60_000), "going back to it").toBeUndefined();
+    expect(followPass(moved, "https://x.com/home", "https://x.com/explore", start + 3_000), "one step only").toBeUndefined();
     expect(followPass(state, "https://x.com/", "https://x.com/home", start + 20_000), "later it is the user clicking on").toBeUndefined();
     expect(followPass(state, "https://x.com/", "https://reddit.com/", start), "not to another site").toBeUndefined();
     expect(followPass(state, "https://x.com/other", "https://x.com/home", start), "only from its own page").toBeUndefined();

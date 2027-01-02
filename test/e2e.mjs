@@ -1425,9 +1425,20 @@ await step("blocked sites: the agent can use one, the user cannot see it", async
 
     // A live view ends when the agent moves on to a blocked site.
     const live = await agent.call("browser_open", { url: `${site}/page2.html?live` });
-    assert.match(await watch("frame", live.tab), /image\/jpeg/);
+    const phone = new WebSocket(`ws://127.0.0.1:${PORT}/control/stream`, { headers: { ...headers, origin: `http://127.0.0.1:${PORT}` } });
+    let frames = 0;
+    let refused = "";
+    phone.on("message", (data, binary) => (binary ? (frames++, phone.send(JSON.stringify({ type: "ack" }))) : /error/.test(data) && (refused = String(data))));
+    phone.on("error", (err) => (refused = `socket: ${err.message}`));
+    phone.on("open", () => phone.send(JSON.stringify({ type: "view", session: "e2e-block", tabId: live.tab, maxWidth: 800 })));
+    await eventually(async () => frames > 0 || refused, "the live view runs");
+    assert.equal(refused, "");
     await agent.call("browser_navigate", { tab: live.tab, url: `${otherOrigin}/page2.html?live` });
-    assert.match(await watch("frame", live.tab), /blocked localhost for themselves/);
+    await sleep(100); // what was already on its way
+    frames = 0;
+    await eventually(async () => /blocked localhost/.test(refused), "the live view says why it ended");
+    assert.equal(frames, 0, "no frame of the blocked page");
+    phone.close();
 
     // The user's own new tab, opened while an agent's tab was in front, stays the user's.
     const theirs = await openTab("chrome://newtab/", `, openerTabId: ${linked.tab}, windowId: ${(await tabOf(linked.tab)).windowId}`);
@@ -1475,9 +1486,33 @@ await step("blocked sites: a pass opens one page for a while, and there is no qu
   await eventually(async () => stayed, "the page asks to stay");
   await eventually(async () => !(await tabOf(tab)).active, "the draft is out of sight");
   assert.equal((await tabOf(tab)).url, want, "but not lost");
+  // Later checks leave it alone: no more questions, and it does not come back to the front.
+  await sleep(500);
+  stayed = false;
+  await inExtension(`void (self.fronts = [], chrome.tabs.onActivated.addListener((a) => self.fronts.push(a.tabId)), chrome.alarms.create("keepalive", { when: Date.now(), periodInMinutes: 0.5 }))`);
+  await sleep(1_500);
+  assert.ok(!stayed && !(await inExtension("self.fronts")).includes(tab), "the draft stays put");
   clearInterval(staying);
   await user.send("Runtime.evaluate", { expression: `removeEventListener("beforeunload", window.stay)` }, sessionId);
   await user.send("Target.detachFromTarget", { sessionId });
+
+  // A page that sends the user on: the pass goes along, without a fuss.
+  const passFor = (path) => inExtension(`chrome.storage.local.get("blocked").then(({ blocked }) => chrome.storage.local.set({ blocked: { ...blocked, passes: [{ rule: "localhost", url: ${JSON.stringify(otherOrigin)} + "${path}", reason: "test", from: Date.now(), until: Date.now() + 60000 }] } }))`);
+  await inExtension(`void (self.writes = 0, chrome.storage.onChanged.addListener((c, area) => area === "local" && self.writes++))`);
+  const hops = [];
+  // Not even for a moment to the block page and back.
+  await inExtension(`void (self.bounced = [], chrome.tabs.onUpdated.addListener((id, c) => c.url?.startsWith("${BLOCK_PAGE}") && self.bounced.push(id)))`);
+  for (const [from, to] of [["/go.html", "/slow.html"], ["/moved", "/page2.html?moved"]]) {
+    await passFor(from);
+    const hop = await openTab(otherOrigin + from);
+    hops.push(hop);
+    await eventually(async () => inPage(otherOrigin + to, "document.readyState === 'complete'"), `${from} gets to ${to}`);
+    await sleep(300);
+    assert.equal((await tabOf(hop)).url, otherOrigin + to);
+    assert.ok(!(await inExtension("self.bounced")).includes(hop), `${from} goes straight on`);
+  }
+  assert.ok((await inExtension("self.writes")) <= 6, `few writes: ${await inExtension("self.writes")}`);
+  await passFor("/none");
 
   const spa = await openTab(`${site}/page2.html?spa`);
   await eventually(() => inPage(`${site}/page2.html?spa`, `history.pushState({}, "", "/secret/feed"); true`), "the page moves without loading");
@@ -1496,7 +1531,7 @@ await step("blocked sites: a pass opens one page for a while, and there is no qu
   // A web page cannot talk to the block: it has no way to reach the extension at all.
   assert.equal(await inPage(`${site}`, "typeof chrome?.runtime?.sendMessage"), "undefined");
 
-  await inExtension(`chrome.storage.local.remove("blocked").then(() => chrome.tabs.remove([${[tab, other, spa, extensions, popupTab, still]}])).then(() => true)`);
+  await inExtension(`chrome.storage.local.remove("blocked").then(() => chrome.tabs.remove([${[...hops, tab, other, spa, extensions, popupTab, still]}])).then(() => true)`);
 });
 
 // ---- teardown --------------------------------------------------------------------------

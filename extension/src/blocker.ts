@@ -16,6 +16,7 @@ import {
   PASS_MINUTES,
   removeSite,
   requestPass,
+  settlingPass,
   tidy,
   type BlockState,
   type PassRequest,
@@ -59,7 +60,10 @@ const changes = createQueue();
 function change(next: (state: BlockState, now: number) => BlockState): Promise<void> {
   return changes(async () => {
     const now = Date.now();
-    const state = next(tidy(await blockState(), now), now);
+    const stored = await blockState();
+    const kept = tidy(stored, now);
+    const state = next(kept, now);
+    if (state === kept && kept.sites.length === stored.sites.length && kept.passes.length === stored.passes.length) return;
     await chrome.storage.local.set({ [KEY]: state });
     cached = Promise.resolve(state);
   });
@@ -159,8 +163,21 @@ async function cover(tabId: number, windowId: number): Promise<void> {
   });
 }
 
-/** Where each of the user's tabs last went, to follow a redirect of the page a pass opened. */
-const wentTo = new Map<number, string>();
+/** The last two addresses each tab set out for, to follow a redirect of the page a pass opened. */
+const trail = new Map<number, string[]>();
+
+// Tabs of the user that refused to close their blocked page (an unsaved draft). They are only
+// kept out of sight: asking again would bring them to the front.
+const REFUSED = "blockedRefused";
+async function refused(tabId: number, now?: boolean): Promise<boolean> {
+  const tabs = new Set(((await chrome.storage.session.get(REFUSED))[REFUSED] as number[] | undefined) ?? []);
+  const before = tabs.has(tabId);
+  if (now === undefined || now === before) return before;
+  if (now) tabs.add(tabId);
+  else tabs.delete(tabId);
+  await chrome.storage.session.set({ [REFUSED]: [...tabs] });
+  return now;
+}
 
 /**
  * Check one tab. `url` is where a starting navigation goes; without it, where the tab is.
@@ -169,8 +186,6 @@ async function enforce(tabId: number, url?: string): Promise<void> {
   if (!(await blockState()).sites.length) return;
   let tab = await getTab(tabId);
   if (!tab) return;
-  const from = wentTo.get(tabId);
-  if (url !== undefined) wentTo.set(tabId, url);
   const blocked = url !== undefined ? ((await userBlockedFrom(url)) ? url : undefined) : await blockedUrlOf(tab);
   if (!blocked || tab.pendingUrl?.startsWith(PAGE)) return;
   if (!(await sessionForTab(tabId))) await host.adopt(tab);
@@ -180,18 +195,27 @@ async function enforce(tabId: number, url?: string): Promise<void> {
     if (tab && (await inView(tab))) await cover(tabId, tab.windowId);
     return;
   }
-  if (from !== undefined && (await followed(tabId, from, blocked))) return;
-  await retryWhileDragging(() => chrome.tabs.update(tabId, { url: blockPage(blocked) })).catch(() => {});
-  // A page with an unsaved draft may refuse to go. Its draft stays, behind a block page.
-  await new Promise((r) => setTimeout(r, 700));
-  tab = await getTab(tabId);
-  if (tab?.url && (await userBlockedFrom(tab.url))) await cover(tabId, tab.windowId);
+  if (await followed(tabId, blocked)) return;
+  if (url === undefined && (await refused(tabId))) return cover(tabId, tab.windowId);
+  await retryWhileDragging(() => chrome.tabs.update(tabId, { url: blockPage(blocked) }));
+  // Give a slow page, or the user answering "Leave site?", a few seconds.
+  for (let i = 0; i < 10; i++) {
+    await new Promise((r) => setTimeout(r, 300));
+    tab = await getTab(tabId);
+    if (!tab?.url || !(await userBlockedFrom(tab.url))) return void (await refused(tabId, false));
+    if (i > 0 && !tab.pendingUrl?.startsWith(PAGE)) break;
+  }
+  await refused(tabId, true);
+  await cover(tabId, tab.windowId);
 }
 
-async function followed(tabId: number, from: string, to: string): Promise<boolean> {
-  if (!followPass(await blockState(), from, to, Date.now())) return false;
-  await change((state, now) => followPass(state, from, to, now) ?? state);
-  wentTo.set(tabId, to);
+async function followed(tabId: number, to: string): Promise<boolean> {
+  // For a redirect in a new tab Chrome reports the final address first, then where it set out for.
+  for (let i = 0; i < 4 && settlingPass(await blockState(), to, Date.now()); i++) {
+    if (i) await new Promise((r) => setTimeout(r, 50));
+    // In turn with other changes: two events can report the same redirect.
+    await change((state, now) => (trail.get(tabId) ?? []).reduce((s, from) => followPass(s, from, to, now) ?? s, state));
+  }
   return !(await userBlockedFrom(to));
 }
 
@@ -256,11 +280,18 @@ async function onPageMessage(message: any): Promise<{ error: string } | { view: 
 
 export function startBlocker(h: Host): void {
   host = h;
-  const check = (tabId: number, url?: string) => void enforce(tabId, url).catch((err) => console.warn("block", err));
+  const check = (tabId: number, url?: string): void =>
+    void enforce(tabId, url).catch((err) => {
+      // Still being dragged: Chrome allows no change until the user lets go.
+      if (/cannot be edited right now/i.test(String(err?.message ?? err))) setTimeout(() => check(tabId), 500);
+      else console.warn("block", err);
+    });
 
   chrome.webNavigation.onBeforeNavigate.addListener((d) => {
     // A prerendered page is not shown yet; tabs.onUpdated reports it when it is.
-    if (d.frameId === 0 && d.documentLifecycle !== "prerender") check(d.tabId, d.url);
+    if (d.frameId !== 0 || d.documentLifecycle === "prerender") return;
+    trail.set(d.tabId, [...(trail.get(d.tabId) ?? []), d.url].slice(-2));
+    check(d.tabId, d.url);
   });
   // Also catches pages that change their address without loading (youtube.com to a Short).
   chrome.tabs.onUpdated.addListener((tabId, info) => {
@@ -268,7 +299,10 @@ export function startBlocker(h: Host): void {
   });
   chrome.tabs.onActivated.addListener(({ tabId }) => check(tabId));
   chrome.tabs.onAttached.addListener((tabId) => check(tabId));
-  chrome.tabs.onRemoved.addListener((tabId) => wentTo.delete(tabId));
+  chrome.tabs.onRemoved.addListener((tabId) => {
+    trail.delete(tabId);
+    void refused(tabId, false);
+  });
   // A minimized window came back.
   chrome.windows.onFocusChanged.addListener((windowId) => {
     if (windowId === chrome.windows.WINDOW_ID_NONE) return;

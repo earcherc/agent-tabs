@@ -1471,14 +1471,21 @@ export const handlers: Record<string, (s: Session, p: Params) => Promise<unknown
       return { streaming: false };
     }
     const shown = await chrome.tabs.get(tabId);
-    await assertUserMaySee(shown.url, shown.pendingUrl).catch(async (err) => {
-      await oneAtATime(() => stopWatching(tabId));
+    await assertUserMaySee(shown.url, shown.pendingUrl).catch((err) => {
+      stopShowing(tabId);
       throw err;
     });
     if (dialogs.has(tabId)) throw new ActionError("A dialog is open on this tab; the agent has to answer it first.", "dialog_open");
     const within = (v: unknown, lo: number, hi: number, d: number) => Math.min(hi, Math.max(lo, Number(v) || d));
     const want = { maxWidth: within(p.maxWidth, 160, 3840, 960), fps: within(p.fps, 2, 30, 24), quality: within(p.quality, 20, 80, 50) };
-    return oneAtATime(() => leaseStream(tabId, s.id, want, phoneScreen(p.phone)));
+    const lease = await oneAtATime(() => leaseStream(tabId, s.id, want, phoneScreen(p.phone)));
+    // It may have moved on to a blocked site while the stream was starting.
+    const now = await chrome.tabs.get(tabId);
+    await assertUserMaySee(now.url, now.pendingUrl).catch((err) => {
+      stopShowing(tabId);
+      throw err;
+    });
+    return lease;
   },
 
   /**

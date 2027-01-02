@@ -49,18 +49,25 @@ const pages = {
        };
      </script>`,
   ),
+  "/go.html": page("Moving on", `<script>location.replace("/slow.html")</script>`),
+  "/slow.html": page("Slow", `<p>Here at last.</p>`),
   "/frame.html": page("Frame", `<button onclick="this.textContent='Frame clicked'">Inside frame</button>`),
 };
 
 export function startFixtures() {
   const server = createServer((req, res) => {
-    const body = pages[new URL(req.url, "http://x").pathname];
+    const { pathname } = new URL(req.url, "http://x");
+    if (pathname === "/moved") {
+      res.writeHead(302, { location: "/page2.html?moved" });
+      return res.end();
+    }
+    const body = pages[pathname];
     if (!body) {
       res.writeHead(404);
       return res.end("not found");
     }
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    res.end(body);
+    setTimeout(() => res.end(body), pathname === "/slow.html" ? 800 : 0);
   });
   return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server)));
 }

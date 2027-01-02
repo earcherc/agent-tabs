@@ -30,6 +30,8 @@ export interface Pass {
   rule: string;
   /** Only this page. Absent: everything the rule blocks. */
   url?: string;
+  /** Where that page sent the user on to; the pass covers both addresses. */
+  movedTo?: string;
   reason: string;
   from: number;
   until: number;
@@ -90,7 +92,7 @@ function samePage(pass: string, url: string): boolean {
 }
 
 function covers(p: Pass, rule: string | undefined, url: string): boolean {
-  return p.rule === rule && (!p.url || samePage(p.url, url));
+  return p.rule === rule && (!p.url || samePage(p.url, url) || (!!p.movedTo && samePage(p.movedTo, url)));
 }
 
 export function activePass(state: BlockState, url: string, now: number): Pass | undefined {
@@ -176,14 +178,20 @@ export function requestPass(state: BlockState, req: PassRequest, now: number): {
   return { state: { ...state, passes: [...state.passes, pass] }, pass };
 }
 
+/** A page pass so fresh that its page may still be sending the user on to `url`. */
+export function settlingPass(state: BlockState, url: string, now: number): Pass | undefined {
+  const rule = blockingRule(state, url, now);
+  return state.passes.find((p) => p.rule === rule && p.url && !p.movedTo && p.from <= now && now < p.until && now - p.from <= SETTLE_MS);
+}
+
 /**
- * The page a pass just opened sent the user on, from `from` to `to`: the pass moves along, within
- * what its rule blocks. Undefined when there is no such pass.
+ * The page a pass just opened sent the user on, from `from` to `to`: the pass covers that too, once,
+ * within what its rule blocks. Undefined when there is no such pass.
  */
 export function followPass(state: BlockState, from: string, to: string, now: number): BlockState | undefined {
-  const pass = activePass(state, from, now);
-  if (!pass?.url || now - pass.from > SETTLE_MS || blockingRule(state, to, now) !== pass.rule) return undefined;
-  return { ...state, passes: state.passes.map((p) => (p === pass ? { ...p, url: to } : p)) };
+  const pass = settlingPass(state, to, now);
+  if (!pass?.url || !samePage(pass.url, from)) return undefined;
+  return { ...state, passes: state.passes.map((p) => (p === pass ? { ...p, movedTo: to } : p)) };
 }
 
 /** End the pass for `url`, or every one. Only the minutes used count towards today. */
