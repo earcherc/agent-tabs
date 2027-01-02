@@ -1415,6 +1415,26 @@ await step("blocked sites: the agent can use one, the user cannot see it", async
     await eventually(async () => !!(opened = (await agent.call("browser_tabs")).find((t) => t.url.endsWith("?popup"))), "a blocked page the agent's page opens stays the agent's");
     await eventually(async () => (await tabOf(mine)).active, "with the user's tab in front");
 
+    // A popup window has no room for a block page: it gets out of the way instead.
+    await inPage(`${site}/form.html?links`, `void (document.querySelector("a[target]").onclick = () => (open(${JSON.stringify(`${otherOrigin}/page2.html?window`)}, "x", "popup,width=400,height=400"), false))`);
+    await agent.call("browser_click", { tab: linked.tab, ref: refOf(await agent.call("browser_snapshot", { tab: linked.tab }), /link "Open page two in a new tab"/) });
+    await eventually(async () => !!(opened = (await agent.call("browser_tabs")).find((t) => t.url.endsWith("?window"))), "the agent keeps its popup window");
+    await eventually(async () => (await inExtension(`chrome.windows.get(${opened.windowId}).then((w) => w.state)`)) === "minimized", "minimized");
+    await sleep(300);
+    assert.ok((await tabOf(opened.tab)).url.endsWith("?window"), "and its page");
+
+    // A live view ends when the agent moves on to a blocked site.
+    const live = await agent.call("browser_open", { url: `${site}/page2.html?live` });
+    assert.match(await watch("frame", live.tab), /image\/jpeg/);
+    await agent.call("browser_navigate", { tab: live.tab, url: `${otherOrigin}/page2.html?live` });
+    assert.match(await watch("frame", live.tab), /blocked localhost for themselves/);
+
+    // The user's own new tab, opened while an agent's tab was in front, stays the user's.
+    const theirs = await openTab("chrome://newtab/", `, openerTabId: ${linked.tab}, windowId: ${(await tabOf(linked.tab)).windowId}`);
+    await sleep(200);
+    await inExtension(`chrome.tabs.update(${theirs}, { url: ${JSON.stringify(`${otherOrigin}/page2.html?theirs`)} }).then(() => true)`);
+    await isBlockPage(theirs);
+
     await agent.call("browser_done", { keepTabs: [work] });
     await isBlockPage(work);
     await inExtension(`chrome.tabs.query({}).then((all) => chrome.tabs.remove([${popupTab}, ...all.filter((t) => t.url.startsWith("${BLOCK_PAGE}")).map((t) => t.id)])).then(() => true)`);
@@ -1441,9 +1461,23 @@ await step("blocked sites: a pass opens one page for a while, and there is no qu
   await eventually(async () => (await tabOf(tab)).url === want, "then the page opens");
   const other = await openTab(`${otherOrigin}/form.html`);
   await isBlockPage(other);
-  // Time runs out by itself.
+  // Time runs out by itself, also on a page with a draft the user does not want to leave.
+  await inExtension(`chrome.tabs.update(${tab}, { active: true }).then(() => true)`);
+  const { targetInfos } = await user.send("Target.getTargets");
+  const { sessionId } = await user.send("Target.attachToTarget", { targetId: targetInfos.find((t) => t.url === want).targetId, flatten: true });
+  await user.send("Page.enable", {}, sessionId);
+  await user.send("Runtime.evaluate", { expression: `addEventListener("beforeunload", (window.stay = (e) => e.preventDefault()))`, userGesture: true }, sessionId);
+  await user.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 50, y: 50, button: "left", clickCount: 1 }, sessionId);
+  await user.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 50, y: 50, button: "left", clickCount: 1 }, sessionId);
+  const staying = setInterval(() => user.send("Page.handleJavaScriptDialog", { accept: false }, sessionId).then(() => (stayed = true), () => {}), 50);
+  let stayed = false;
   await edit("pass.until = Date.now() + 1500");
-  await isBlockPage(tab);
+  await eventually(async () => stayed, "the page asks to stay");
+  await eventually(async () => !(await tabOf(tab)).active, "the draft is out of sight");
+  assert.equal((await tabOf(tab)).url, want, "but not lost");
+  clearInterval(staying);
+  await user.send("Runtime.evaluate", { expression: `removeEventListener("beforeunload", window.stay)` }, sessionId);
+  await user.send("Target.detachFromTarget", { sessionId });
 
   const spa = await openTab(`${site}/page2.html?spa`);
   await eventually(() => inPage(`${site}/page2.html?spa`, `history.pushState({}, "", "/secret/feed"); true`), "the page moves without loading");

@@ -19,6 +19,7 @@ import {
   relayTabs,
   showOverlay,
   showYourTurn,
+  stopShowing,
   syncOverlay,
 } from "./commands";
 import {
@@ -37,7 +38,7 @@ import {
   updateSettings,
   type Session,
 } from "./sessions";
-import { enforceEverywhere, startBlocker } from "./blocker";
+import { enforceEverywhere, startBlocker, recheckBlocks } from "./blocker";
 import { tabBefore, tabToRestore } from "./focus";
 import { isUsableTabUrl } from "./urls";
 
@@ -391,9 +392,15 @@ async function keepUserInFront(tabId: number, windowId: number, before: number |
 
 startBlocker({
   async adopt(tab) {
-    const source = openedBy.get(tab.id!)?.source ?? tab.openerTabId;
-    if (source !== undefined) await adoptChildTab(tab.id!, source);
+    // Only what webNavigation says: openerTabId can be an agent's tab that was merely in front
+    // when the user opened a new one. It may come a moment after the navigation starts.
+    const fresh = !tab.url || tab.url === "about:blank";
+    const agentsBusy = (await allSessions()).some((s) => s.tabIds.length > 0);
+    for (let i = 0; i < 6 && fresh && agentsBusy && !openedBy.get(tab.id!)?.authoritative; i++) await new Promise((r) => setTimeout(r, 50));
+    const child = openedBy.get(tab.id!);
+    if (child?.authoritative) await adoptChildTab(tab.id!, child.source);
   },
+  stopShowing,
   before: (tab) => ({ tabId: tabBefore(tab.id!, activeTab.get(tab.windowId), previousTab.get(tab.windowId)), jumped: isFreshPopup(tab.id!) }),
 });
 
@@ -471,5 +478,6 @@ chrome.alarms.onAlarm.addListener((a) => {
   void ensureOffscreen().then(refreshTransport);
   // Backstop for the timer above, in case the service worker slept in between.
   void detachIdleTabs();
+  void recheckBlocks();
 });
 void ensureOffscreen().then(refreshTransport);

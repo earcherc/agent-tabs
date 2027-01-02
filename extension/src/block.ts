@@ -12,6 +12,8 @@ export const PASS_WAIT_MS = 20_000;
 export const PASS_MINUTES = [5, 10, 15];
 export const DAILY_MINUTES = 30;
 export const MIN_REASON = 8;
+/** reddit.com becomes www.reddit.com, x.com becomes x.com/home: a fresh pass follows its page. */
+export const SETTLE_MS = 10_000;
 /** Blocked along with the first site: this page can switch the extension, and the block, off. */
 export const EXTENSIONS_PAGE = "chrome://extensions";
 
@@ -80,19 +82,26 @@ export function blockingRule(state: BlockState, url: string, now: number): strin
 function samePage(pass: string, url: string): boolean {
   const a = parse(pass);
   const b = parse(url);
-  if (!a || !b || a.host !== b.host || a.pathname.replace(/\/+$/, "") !== b.pathname.replace(/\/+$/, "")) return false;
+  const host = (u: URL) => u.host.replace(/^www\./, "");
+  if (!a || !b || host(a) !== host(b) || a.pathname.replace(/\/+$/, "") !== b.pathname.replace(/\/+$/, "")) return false;
   let same = true;
   a.searchParams.forEach((v, k) => (same &&= b.searchParams.get(k) === v));
   return same;
 }
 
-export function covers(p: Pass, rule: string | undefined, url: string): boolean {
+function covers(p: Pass, rule: string | undefined, url: string): boolean {
   return p.rule === rule && (!p.url || samePage(p.url, url));
 }
 
 export function activePass(state: BlockState, url: string, now: number): Pass | undefined {
   const rule = blockingRule(state, url, now);
   return state.passes.find((p) => covers(p, rule, url) && p.from <= now && now < p.until);
+}
+
+/** The pass the user has, or is waiting for, for `url`. */
+export function passFor(state: BlockState, url: string, now: number): Pass | undefined {
+  const rule = blockingRule(state, url, now);
+  return state.passes.find((p) => covers(p, rule, url) && now < p.until);
 }
 
 /** The rule keeping the user from `url` right now, or undefined when they may see it. */
@@ -167,7 +176,22 @@ export function requestPass(state: BlockState, req: PassRequest, now: number): {
   return { state: { ...state, passes: [...state.passes, pass] }, pass };
 }
 
-/** End every running or waiting pass. Only the minutes used count towards today. */
-export function endPasses(state: BlockState, now: number): BlockState {
-  return { ...state, passes: state.passes.flatMap((p) => (p.until <= now ? [p] : p.from >= now ? [] : [{ ...p, until: now }])) };
+/**
+ * The page a pass just opened sent the user on, from `from` to `to`: the pass moves along, within
+ * what its rule blocks. Undefined when there is no such pass.
+ */
+export function followPass(state: BlockState, from: string, to: string, now: number): BlockState | undefined {
+  const pass = activePass(state, from, now);
+  if (!pass?.url || now - pass.from > SETTLE_MS || blockingRule(state, to, now) !== pass.rule) return undefined;
+  return { ...state, passes: state.passes.map((p) => (p === pass ? { ...p, url: to } : p)) };
+}
+
+/** End the pass for `url`, or every one. Only the minutes used count towards today. */
+export function endPasses(state: BlockState, now: number, url?: string): BlockState {
+  const only = url === undefined ? undefined : passFor(state, url, now);
+  if (url !== undefined && !only) return state;
+  return {
+    ...state,
+    passes: state.passes.flatMap((p) => (p.until <= now || (only && p !== only) ? [p] : p.from >= now ? [] : [{ ...p, until: now }])),
+  };
 }

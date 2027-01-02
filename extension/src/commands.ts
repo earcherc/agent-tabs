@@ -842,6 +842,15 @@ async function stopWatching(tabId: number): Promise<void> {
   if (w.attachedByUs && mayDetach) await detachIdle(tabId);
 }
 
+/** The user may not see where this tab is going: no more frames from now on. */
+export function stopShowing(tabId: number): void {
+  const w = watched.get(tabId);
+  if (!w) return;
+  clearTimeout(w.stream?.keyTimer);
+  w.stream = undefined;
+  void oneAtATime(() => stopWatching(tabId)).catch(() => {});
+}
+
 /** A JPEG at most `maxWidth` pixels wide (unchanged when it already fits). */
 async function shrinkJpeg(b64: string, maxWidth: number): Promise<{ data: string; width: number; height: number }> {
   const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
@@ -1004,7 +1013,7 @@ async function leaseStream(tabId: number, sessionId: string, want: { maxWidth: n
  */
 async function captureByActivating(tabId: number, params: Record<string, unknown>, pending: Promise<Settled<string>>): Promise<string> {
   const tab = await chrome.tabs.get(tabId);
-  await assertUserMaySee(tab.url ?? "");
+  await assertUserMaySee(tab.url, tab.pendingUrl);
   const [previous] = await chrome.tabs.query({ active: true, windowId: tab.windowId });
   ownActivations.add(tabId);
   setTimeout(() => ownActivations.delete(tabId), 2_000);
@@ -1414,7 +1423,7 @@ export const handlers: Record<string, (s: Session, p: Params) => Promise<unknown
     assertOwnsTab(s, tabId);
     const tab = await chrome.tabs.get(tabId);
     assertUsableTab(tab);
-    await assertUserMaySee(tab.url ?? "");
+    await assertUserMaySee(tab.url, tab.pendingUrl);
     if (dialogs.has(tabId)) throw new ActionError("A dialog is open on this tab; the agent has to answer it first.", "dialog_open");
     // Leave the tab exactly as it was: overlay only if it was showing, debugger only if attached.
     const wasAttached = isAttached(tabId);
@@ -1442,7 +1451,7 @@ export const handlers: Record<string, (s: Session, p: Params) => Promise<unknown
     assertOwnsTab(s, tabId);
     const tab = await chrome.tabs.get(tabId);
     assertUsableTab(tab);
-    await assertUserMaySee(tab.url ?? "");
+    await assertUserMaySee(tab.url, tab.pendingUrl);
     if (dialogs.has(tabId)) throw new ActionError("A dialog is open on this tab; the agent has to answer it first.", "dialog_open");
     const maxWidth = Math.min(3840, Math.max(160, Number(p.maxWidth) || 960));
     return { mimeType: "image/jpeg", ...(await liveFrame(tabId, maxWidth, phoneScreen(p.phone))), title: tab.title ?? "", url: String(tab.url ?? "").split(/[?#]/)[0] };
@@ -1461,7 +1470,8 @@ export const handlers: Record<string, (s: Session, p: Params) => Promise<unknown
       await oneAtATime(() => stopWatching(tabId));
       return { streaming: false };
     }
-    await assertUserMaySee((await chrome.tabs.get(tabId)).url ?? "").catch(async (err) => {
+    const shown = await chrome.tabs.get(tabId);
+    await assertUserMaySee(shown.url, shown.pendingUrl).catch(async (err) => {
       await oneAtATime(() => stopWatching(tabId));
       throw err;
     });
@@ -1481,7 +1491,7 @@ export const handlers: Record<string, (s: Session, p: Params) => Promise<unknown
     assertOwnsTab(s, tabId);
     const tab = await chrome.tabs.get(tabId);
     assertUsableTab(tab);
-    await assertUserMaySee(tab.url ?? "");
+    await assertUserMaySee(tab.url, tab.pendingUrl);
     if (dialogs.has(tabId)) throw new ActionError("A dialog is open on this tab; the agent has to answer it first.", "dialog_open");
     let tookOver = false;
     let editable = false;
@@ -1712,7 +1722,7 @@ export const handlers: Record<string, (s: Session, p: Params) => Promise<unknown
     assertOwnsTab(s, tabId);
     const tab = await chrome.tabs.get(tabId);
     assertUsableTab(tab);
-    await assertUserMaySee(tab.url ?? "");
+    await assertUserMaySee(tab.url, tab.pendingUrl);
     const ask = String(p.message ?? "").trim().slice(0, 300);
     await setHandback(s, tabId, ask);
     await detach(tabId);

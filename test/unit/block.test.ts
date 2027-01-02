@@ -7,9 +7,11 @@ import {
   DAILY_MINUTES,
   EMPTY,
   endPasses,
+  followPass,
   keepSite,
   minutesLeft,
   parseRule,
+  passFor,
   PASS_WAIT_MS,
   removeSite,
   requestPass,
@@ -131,6 +133,29 @@ describe("passes", () => {
     const state = pass(blocking("x.com"), thread, 15);
     expect(minutesLeft(endPasses(state, start + 4 * MIN), start + 5 * MIN)).toBe(DAILY_MINUTES - 4);
     expect(endPasses(state, NOON + 1).passes).toEqual([]);
+  });
+
+  it("covers the page with or without www", () => {
+    expect(blockedFor(pass(blocking("x.com"), "https://x.com/"), "https://www.x.com/", start)).toBeUndefined();
+  });
+
+  it("follows its page when that moves on while opening, and stays there", () => {
+    const state = pass(blocking("x.com", "reddit.com"), "https://x.com/");
+    const moved = followPass(state, "https://x.com/", "https://x.com/home", start + 2_000)!;
+    expect(blockedFor(moved, "https://x.com/home", start + 2_000)).toBeUndefined();
+    expect(blockedFor(moved, "https://x.com/", start + 2_000)).toBe("x.com");
+    expect(followPass(state, "https://x.com/", "https://x.com/home", start + 20_000), "later it is the user clicking on").toBeUndefined();
+    expect(followPass(state, "https://x.com/", "https://reddit.com/", start), "not to another site").toBeUndefined();
+    expect(followPass(state, "https://x.com/other", "https://x.com/home", start), "only from its own page").toBeUndefined();
+  });
+
+  it("keeps two passes apart", () => {
+    let state = pass(blocking("x.com"), thread, 15);
+    state = pass(state, "https://x.com/home", 5, false, NOON + MIN);
+    expect(passFor(state, "https://x.com/home", NOON + MIN)?.until).toBe(start + 6 * MIN);
+    state = endPasses(state, NOON + MIN + 1, "https://x.com/home");
+    expect(passFor(state, "https://x.com/home", NOON + MIN + 1)).toBeUndefined();
+    expect(blockedFor(state, thread, NOON + 2 * MIN)).toBeUndefined();
   });
 
   it.each([

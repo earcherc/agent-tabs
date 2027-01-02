@@ -8,9 +8,11 @@ import {
   canUndo,
   EMPTY,
   endPasses,
+  followPass,
   keepSite,
   minutesLeft,
   parseRule,
+  passFor,
   PASS_MINUTES,
   removeSite,
   requestPass,
@@ -28,7 +30,7 @@ const PAGE = chrome.runtime.getURL("blocked.html");
 /** What the block page and the popup show. */
 export interface BlockView {
   sites: Array<{ rule: string; removeAt?: number; canUndo: boolean }>;
-  /** The running or waiting pass that ends last. */
+  /** The running or waiting pass: for the page asked about, or else the one that ends last. */
   pass?: { rule: string; url?: string; reason: string; from: number; until: number };
   minutesLeft: number;
   minuteChoices: number[];
@@ -39,6 +41,8 @@ export interface BlockView {
 interface Host {
   /** Make the tab an agent's when an agent's page opened it. */
   adopt(tab: chrome.tabs.Tab): Promise<void>;
+  /** End any live view of this tab. */
+  stopShowing(tabId: number): void;
   /** The tab that was in front before this one, and whether this one opened by itself. */
   before(tab: chrome.tabs.Tab): { tabId?: number; jumped: boolean };
 }
@@ -63,7 +67,11 @@ function change(next: (state: BlockState, now: number) => BlockState): Promise<v
 
 async function onStateChanged(): Promise<void> {
   const now = Date.now();
-  const ends = (await blockState()).passes.map((p) => p.until).filter((t) => t > now);
+  const state = await blockState();
+  // Sites whose delay is over, and the reasons and addresses of earlier days.
+  const kept = tidy(state, now);
+  if (kept.sites.length !== state.sites.length || kept.passes.length !== state.passes.length) return change((s) => s);
+  const ends = state.passes.map((p) => p.until).filter((t) => t > now);
   if (ends.length) await chrome.alarms.create(PASS_ALARM, { when: Math.min(...ends) });
   else await chrome.alarms.clear(PASS_ALARM);
   await enforceEverywhere();
@@ -75,8 +83,8 @@ export async function userBlockedFrom(url: string): Promise<string | undefined> 
 }
 
 /** Throws when this would show the user a site they blocked for themselves. */
-export async function assertUserMaySee(url: string): Promise<void> {
-  const rule = await userBlockedFrom(url);
+export async function assertUserMaySee(...urls: Array<string | undefined>): Promise<void> {
+  const rule = (await Promise.all(urls.map((url) => url && userBlockedFrom(url)))).find(Boolean);
   if (!rule) return;
   throw new ActionError(
     `The user blocked ${rule} for themselves. You may use it in your background tab, but not show it to them, hand it over or focus it. ` +
@@ -91,8 +99,9 @@ const blockPage = (url: string, agent = false) => `${PAGE}?${agent ? "agent&" : 
 
 const getTab = (tabId: number) => chrome.tabs.get(tabId).catch(() => undefined);
 
-/** In front in its window, or next to the tab that is (Split View). */
+/** In front in its window, or next to the tab that is (Split View), and the window is not minimized. */
 async function inView(tab: chrome.tabs.Tab): Promise<boolean> {
+  if ((await chrome.windows.get(tab.windowId).catch(() => undefined))?.state === "minimized") return false;
   if (tab.active) return true;
   const split = tab.splitViewId;
   if (split === undefined || split === -1) return false;
@@ -108,13 +117,18 @@ async function blockedUrlOf(tab: chrome.tabs.Tab): Promise<string | undefined> {
 
 const perWindow = createKeyedQueue();
 
-/** The user has an agent's blocked page in front of them: put something else there. */
+/** The user has a blocked page in front of them that must stay open: put something else there. */
 async function cover(tabId: number, windowId: number): Promise<void> {
   await perWindow(String(windowId), async () => {
     const tab = await getTab(tabId);
     const url = tab && (await blockedUrlOf(tab));
     if (!tab || !url || !(await inView(tab))) return;
 
+    // A popup window holds just this tab.
+    if ((await chrome.windows.get(tab.windowId)).type !== "normal") {
+      await chrome.windows.update(tab.windowId, { state: "minimized" });
+      return;
+    }
     const others = (await chrome.tabs.query({ windowId: tab.windowId })).filter((t) => t.id !== tabId);
     const { tabId: before, jumped } = host.before(tab);
     const beforeIsOpen = others.some((t) => t.id === before);
@@ -130,9 +144,11 @@ async function cover(tabId: number, windowId: number): Promise<void> {
     }
     if (back) await retryWhileDragging(() => chrome.tabs.update(back.id!, { active: true }));
     else {
-      const open = others.find((t) => t.url?.startsWith(`${PAGE}?agent&`));
-      if (open) await retryWhileDragging(() => chrome.tabs.update(open.id!, { url: blockPage(url, true), active: true }));
-      else await retryWhileDragging(() => chrome.tabs.create({ windowId: tab.windowId, url: blockPage(url, true), active: true }));
+      const agents = !!(await sessionForTab(tabId));
+      const page = blockPage(url, agents);
+      const open = others.find((t) => t.url === page || (agents && t.url?.startsWith(`${PAGE}?agent&`)));
+      if (open) await retryWhileDragging(() => chrome.tabs.update(open.id!, { ...(open.url === page ? {} : { url: page }), active: true }));
+      else await retryWhileDragging(() => chrome.tabs.create({ windowId: tab.windowId, url: page, active: true }));
     }
 
     const after = await getTab(tabId);
@@ -143,6 +159,9 @@ async function cover(tabId: number, windowId: number): Promise<void> {
   });
 }
 
+/** Where each of the user's tabs last went, to follow a redirect of the page a pass opened. */
+const wentTo = new Map<number, string>();
+
 /**
  * Check one tab. `url` is where a starting navigation goes; without it, where the tab is.
  */
@@ -150,15 +169,30 @@ async function enforce(tabId: number, url?: string): Promise<void> {
   if (!(await blockState()).sites.length) return;
   let tab = await getTab(tabId);
   if (!tab) return;
+  const from = wentTo.get(tabId);
+  if (url !== undefined) wentTo.set(tabId, url);
   const blocked = url !== undefined ? ((await userBlockedFrom(url)) ? url : undefined) : await blockedUrlOf(tab);
   if (!blocked || tab.pendingUrl?.startsWith(PAGE)) return;
   if (!(await sessionForTab(tabId))) await host.adopt(tab);
   if (await sessionForTab(tabId)) {
+    host.stopShowing(tabId);
     tab = await getTab(tabId);
     if (tab && (await inView(tab))) await cover(tabId, tab.windowId);
     return;
   }
+  if (from !== undefined && (await followed(tabId, from, blocked))) return;
   await retryWhileDragging(() => chrome.tabs.update(tabId, { url: blockPage(blocked) })).catch(() => {});
+  // A page with an unsaved draft may refuse to go. Its draft stays, behind a block page.
+  await new Promise((r) => setTimeout(r, 700));
+  tab = await getTab(tabId);
+  if (tab?.url && (await userBlockedFrom(tab.url))) await cover(tabId, tab.windowId);
+}
+
+async function followed(tabId: number, from: string, to: string): Promise<boolean> {
+  if (!followPass(await blockState(), from, to, Date.now())) return false;
+  await change((state, now) => followPass(state, from, to, now) ?? state);
+  wentTo.set(tabId, to);
+  return !(await userBlockedFrom(to));
 }
 
 export async function enforceEverywhere(): Promise<void> {
@@ -166,12 +200,17 @@ export async function enforceEverywhere(): Promise<void> {
   await Promise.all((await chrome.tabs.query({})).map((t) => enforce(t.id!).catch(() => {})));
 }
 
+/** A backstop for whatever no event reported: a page that refused to close, a long tab drag. */
+export async function recheckBlocks(): Promise<void> {
+  await onStateChanged();
+}
+
 // ---- The block page and the popup ----------------------------------------------------------
 
 async function view(url?: string): Promise<BlockView> {
   const now = Date.now();
   const state = tidy(await blockState(), now);
-  const pass = state.passes.filter((p) => p.until > now).sort((a, b) => b.until - a.until)[0];
+  const pass = url === undefined ? state.passes.filter((p) => p.until > now).sort((a, b) => b.until - a.until)[0] : passFor(state, url, now);
   return {
     sites: state.sites.map((s) => ({ rule: s.rule, removeAt: s.removeAt, canUndo: canUndo(s, now) })),
     pass,
@@ -207,7 +246,7 @@ async function onPageMessage(message: any): Promise<{ error: string } | { view: 
       });
       break;
     case "end":
-      await change((state, now) => endPasses(state, now));
+      await change((state, now) => endPasses(state, now, message.url));
       break;
   }
   return error ? { error } : { view: await view(message.url) };
@@ -229,6 +268,12 @@ export function startBlocker(h: Host): void {
   });
   chrome.tabs.onActivated.addListener(({ tabId }) => check(tabId));
   chrome.tabs.onAttached.addListener((tabId) => check(tabId));
+  chrome.tabs.onRemoved.addListener((tabId) => wentTo.delete(tabId));
+  // A minimized window came back.
+  chrome.windows.onFocusChanged.addListener((windowId) => {
+    if (windowId === chrome.windows.WINDOW_ID_NONE) return;
+    void chrome.tabs.query({ active: true, windowId }).then(([t]) => t?.id !== undefined && check(t.id));
+  });
   chrome.alarms.onAlarm.addListener((a) => {
     if (a.name === PASS_ALARM) void onStateChanged();
   });

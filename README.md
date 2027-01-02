@@ -131,8 +131,8 @@ Agent Tabs reads the caller ID from MCP request metadata (`threadId` or `claudec
 Add a site under **Blocked for you** in the extension popup, such as `reddit.com` or `youtube.com/shorts`. Your agents can still use it in their background tabs. You get a block page instead, including when you switch to an agent’s tab, drag it out, put it in a Split View or watch it from your phone.
 
 - **Ask an agent.** Write what you need on the block page and copy it as a prompt.
-- **Open it yourself.** One page, or the whole site, for 5, 10 or 15 minutes after a 20-second wait. You get 30 minutes a day. The page closes when time is up, so finish what you are writing.
-- **No off switch.** Removing a site takes 24 hours, apart from the first 10 minutes after adding it. `chrome://extensions` is blocked along with your sites.
+- **Open it yourself.** One page, or the whole site, for 5, 10 or 15 minutes after a 20-second wait. You get 30 minutes a day. The page closes when time is up. An unsaved draft stays open behind the block page.
+- **No off switch.** Removing a site takes 24 hours, apart from the first 10 minutes after adding it. `chrome://extensions` is blocked along with your sites, and opens with a pass too.
 
 The list belongs to one Chrome profile, so add your sites in each. It adds friction. It is not a lock: you can still remove the extension from its toolbar menu, or use another browser, a Guest or Incognito window, or a profile without the extension. An agent with access to your files could also undo it. An agent’s page can flash up for a few hundredths of a second before it is covered.
 

@@ -1,6 +1,6 @@
 // The page the user gets instead of a site they blocked: hand the job to an agent, or open the
 // page for a few minutes after a short wait.
-import { covers, EXTENSIONS_PAGE, MIN_REASON } from "./block";
+import { EXTENSIONS_PAGE, MIN_REASON } from "./block";
 import type { BlockView } from "./blocker";
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector(sel) as T;
@@ -116,6 +116,6 @@ chrome.storage.onChanged.addListener((changes, area) => {
 });
 void send().then(() => {
   // Opened or reloaded while a pass covers this page.
-  leaving ||= !!view?.pass && covers(view.pass, view.rule, url);
+  leaving ||= !!view?.pass;
   if (leaving) render();
 });
