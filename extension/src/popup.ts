@@ -106,9 +106,9 @@ function countCommon() {
   $<HTMLButtonElement>("#common-block").disabled = !n;
 }
 $("#common-sites").addEventListener("change", countCommon);
-$("#common-add").addEventListener("submit", (e) => {
+$("#common-add").addEventListener("submit", async (e) => {
   e.preventDefault();
-  void blocked({ action: "add", sites: picked().join(" ") });
+  if (await blocked({ action: "add", sites: picked().join(" ") })) $<HTMLDetailsElement>("#common").open = false;
 });
 
 // Sites blocked for the user. Typing in the box must survive the two-second refresh, so only the
@@ -125,8 +125,11 @@ async function blocked(message: Record<string, unknown> = {}) {
   $("#blocked-intro").hidden = sites.length > 0;
   $("#blocked-left").hidden = !sites.length;
   const details = $<HTMLDetailsElement>("#common");
-  // Open for someone starting out; folded away once they have a list.
-  if (details.hidden || message.action === "add") details.open = !sites.length;
+  if (details.hidden) {
+    // Open for someone starting out. Who blocked only a part of a site may want the rest.
+    details.open = !sites.length;
+    for (const { box } of common) box.checked = !sites.some((s) => `.${s.rule.split("/")[0]}`.endsWith(`.${box.value}`));
+  }
   for (const { box, label } of common) label.hidden = sites.some((s) => s.rule === box.value);
   details.hidden = common.every(({ label }) => label.hidden);
   countCommon();

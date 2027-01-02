@@ -77,6 +77,7 @@ kbd { font: 600 11px ui-monospace, monospace; border: 1px solid var(--line); bor
 #blocked-add input { flex: 1; min-width: 0; font: inherit; padding: 4px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); }
 #blocked-error { margin: 8px 0 0; }
 #common { margin-top: 8px; }
+#common-block { flex: none; }
 #common summary { cursor: pointer; }
 #common-sites { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
 #common-sites label { position: relative; cursor: pointer; }
